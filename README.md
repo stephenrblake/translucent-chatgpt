@@ -18,8 +18,27 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 
 **Repeat step 5 after changing the mod settings, updating the mod or disabling it.** You can also fully quit and reopen ChatGPT.
 
+## Options
+
+These defaults apply to new installations. The transparency preset starts at **More transparent**.
+
+Many of these settings are unrelated to transparency but are designed to complement the transparent look. Depending on your preferences and needs, you may wish to enable some or all of these.
+
+- **Disable tooltips** (off) hides hover hints, including native title text. Visible tooltips keep ChatGPT’s own colors, borders and shadows.
+- **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
+- **Auto-hide scrollbars** (on) shows the thumb while scrolling or hovering over the scrollbar.
+- **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
+- **Increase interface text size** (off) enlarges the wordmark, conversation titles, mode buttons and menu labels, and emphasizes headings. Message text keeps its original size.
+- **Use opaque context menus** (off) makes right-click, three-dot and toolbar menus solid, including submenus.
+- **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
+- **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
+
+## Other interface changes
+
+This mod makes some minor changes to the splash screen and app fade in to complement the alternate look. Recents hover preview cards stay hidden even when tooltips are enabled.
+
 ## Compatibility
 
-Designed for the x64 Microsoft Store version of ChatGPT (OpenAI.Codex). Tested on Windows 11 25H2 and 26H2.
+Designed for the x64 Microsoft Store version of ChatGPT (OpenAI.Codex) on Intel and AMD processors. Native ARM64 builds are unsupported. Tested on Windows 11 25H2 and 26H2.
 
-This unofficial mod depends on ChatGPT’s interface. App updates may affect the appearance of some controls. Some features rely on English labels.
+This unofficial mod depends on ChatGPT’s interface. App updates may affect the appearance of some controls. The mod uses app-provided markers where available. Some styling still relies on English labels, including usage-limit notices, space creation and notification dialogs, and some image controls. The added font switch is in English.
