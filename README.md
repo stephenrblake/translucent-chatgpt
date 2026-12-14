@@ -4,6 +4,8 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 
 ![Translucent ChatGPT in dark mode with a sunset visible through the sidebar and chat](https://raw.githubusercontent.com/stephenrblake/translucent-chatgpt/main/chatgpt7.png)
 
+![Translucent ChatGPT in light mode with a sunlit forest visible through the sidebar and chat](https://raw.githubusercontent.com/stephenrblake/translucent-chatgpt/main/chatgpt8.png)
+
 ## Getting started
 
 1. In Windows Settings, turn on **Transparency effects**.
