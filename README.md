@@ -33,6 +33,8 @@ Many of these settings are unrelated to transparency but are designed to complem
 - **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
+With performance tweaks enabled, press **Ctrl+Shift+F8** to compare them on and off in the current window, or **Ctrl+Shift+F9** to sample frame timing for eight seconds.
+
 ## Other interface changes
 
 This mod makes some minor changes to the splash screen and app fade in to complement the alternate look. Recents hover preview cards stay hidden even when tooltips are enabled.

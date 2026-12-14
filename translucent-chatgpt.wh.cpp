@@ -47,6 +47,8 @@ Many of these settings are unrelated to transparency but are designed to complem
 - **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
+With performance tweaks enabled, press **Ctrl+Shift+F8** to compare them on and off in the current window, or **Ctrl+Shift+F9** to sample frame timing for eight seconds.
+
 ## Other interface changes
 
 This mod makes some minor changes to the splash screen and app fade in to complement the alternate look. Recents hover preview cards stay hidden even when tooltips are enabled.
@@ -103,10 +105,10 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
   $description: Use solid backgrounds for right-click and three-dot menus, File, Edit, View, Help and their submenus.
 - IMessageStyleDot: false
   $name: Use iMessage-style Dot chat
-  $description: places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
+  $description: Place Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - EnablePerformanceTweaks: true
   $name: Enable performance tweaks
-  $description: Delay hover controls and pause shimmer during fast scrolling, and remember diagram heights.
+  $description: Delay hover controls and pause shimmer during fast scrolling, remember diagram heights and enable Ctrl+Shift+F8 and Ctrl+Shift+F9.
 */
 // ==/WindhawkModSettings==
 
@@ -170,17 +172,8 @@ if (
   return;
 if (document.documentElement?.getAttribute('data-aero-window-settings') === windowSignature)
   return;
-// Respect an existing owner of the performance helpers and only dispose
-// the instance this window installed.
 function installPerformance() {
-  const owner = 'data-wh-chatgpt-performance';
-  const release = 'windhawk-chatgpt-performance-release';
-  const signature = 'aero/' + windowSignature;
-  const options = [true, true, true, false, false];
-  // BEGIN shared ChatGPT Performance Tweaks
   const root = document.documentElement;
-  if (root.hasAttribute(owner)) return;
-  const [hover, shimmer, diagrams, dot, shortcuts] = options;
   const scrollers = '.thread-scroll-container,.messaging-root .messages-scroll';
   const fast = 'data-wh-fast-scroll';
   const diagram = '[data-code-block-preview-pane="mermaid"]';
@@ -198,29 +191,17 @@ function installPerformance() {
     starts = 0;
 
   // Give focus and an open action menu precedence over pointer hover.
-  const rules = [];
-  if (hover)
-    rules.push(`
+  const supportsReservation = CSS.supports('height', 'attr(data-wh-reserved-height px,0px)');
+  const rules = [`
     @media (hover: hover) {
       .thread-scroll-container[${fast}] :is([data-turn-key],[data-message-id])
         [class~="[--actions-opacity:0]"]:not(:focus-within):not(:has([aria-expanded="true"])) {
         --actions-opacity: 0 !important;
       }
-    }`);
-  if (shimmer)
-    rules.push(`
+    }
     :is(${scrollers})[${fast}] :is(.loading-shimmer,.loading-shimmer-mask,.loading-shimmer-pure-text)
-      { animation-play-state: paused !important; }`);
-  // The app subtracts its own translation when measuring direct rows. Only
-  // neutralize the extra translate on a nested bubble in an active spring list.
-  if (dot)
-    rules.push(`
-    .messaging-root .messages-scroll .message-list[data-scroll-inertia-active]
-      > :is(.message-row,.system-message)[data-message-id]
-      > .message-bubble-wrap[style*="translate:"][style*="will-change"] {
-        translate: none !important;
-      }`);
-  if (diagrams && CSS.supports('height', 'attr(data-wh-reserved-height px,0px)'))
+      { animation-play-state: paused !important; }`];
+  if (supportsReservation)
     rules.push(`
       ${diagram}[${reserved}]:has(${waiting}):not(:has([data-mermaid-streaming],[data-mermaid-render-status])) {
         height: attr(${reserved} px) !important;
@@ -243,12 +224,12 @@ function installPerformance() {
     if (active.size && (e.movementX || e.movementY)) clearMotion();
   }
   function scroll(e) {
-    if (!meter && (!enabled || !(hover || shimmer))) return;
+    if (!enabled && !meter) return;
     const sc = e.target;
     if (!sc.matches?.(scrollers)) return;
     const now = performance.now();
     if (meter) meter.scrolls++;
-    if (!enabled || !(hover || shimmer)) return;
+    if (!enabled) return;
     let b = bursts.get(sc);
     if (!b) {
       bursts.set(sc, { time: now, y: sc.scrollTop, timer: 0 });
@@ -474,11 +455,7 @@ function installPerformance() {
     clearMotion();
     if (on) {
       if (rules.length) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      if (
-        diagrams &&
-        typeof ResizeObserver === 'function' &&
-        CSS.supports('height', 'attr(data-wh-reserved-height px,0px)')
-      )
+      if (supportsReservation && typeof ResizeObserver === 'function')
         stopDiagrams = rememberDiagrams();
     } else {
       stopDiagrams?.();
@@ -531,7 +508,6 @@ function installPerformance() {
     events.abort();
     cancel();
     setEnabled(false);
-    if (root.getAttribute(owner) === signature) root.removeAttribute(owner);
   }
   function start() {
     if (
@@ -546,24 +522,19 @@ function installPerformance() {
     startup.disconnect();
     try {
       const passive = { capture: true, passive: true, signal: events.signal };
-      if (hover || shimmer || shortcuts) document.addEventListener('scroll', scroll, passive);
-      if (hover || shimmer) {
-        document.addEventListener('scrollend', finished, passive);
-        document.addEventListener('pointermove', pointer, passive);
-        document.addEventListener('pointerdown', clearMotion, passive);
-        document.addEventListener('keydown', clearMotion, passive);
-      }
-      if (shortcuts)
-        document.addEventListener('keydown', shortcut, { capture: true, signal: events.signal });
+      document.addEventListener('scroll', scroll, passive);
+      document.addEventListener('scrollend', finished, passive);
+      document.addEventListener('pointermove', pointer, passive);
+      document.addEventListener('pointerdown', clearMotion, passive);
+      document.addEventListener('keydown', clearMotion, passive);
+      document.addEventListener('keydown', shortcut, { capture: true, signal: events.signal });
       document.addEventListener('visibilitychange', visibility, passive);
       setEnabled(true);
     } catch (error) {
       dispose();
-      console.error('ChatGPT Performance Tweaks could not start', error);
+      console.error('Translucent ChatGPT performance tweaks could not start', error);
     }
   }
-  root.setAttribute(owner, signature);
-  document.addEventListener(release, dispose, { signal: events.signal });
   window.addEventListener('pagehide', pagehide, { signal: events.signal });
   startup.observe(root, {
     childList: true,
@@ -571,7 +542,6 @@ function installPerformance() {
     attributeFilter: ['data-codex-os', 'data-codex-window-type'],
   });
   start();
-  // END shared ChatGPT Performance Tweaks
   return dispose;
 }
 
