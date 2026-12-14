@@ -5686,6 +5686,13 @@ function styleSections() {
         background: transparent !important;
         backdrop-filter: none !important;
       }
+
+      /* Nested reset rows retain the card inset even when Settings removes row padding. */
+      ${glass}
+        [data-settings-panel] section:has(> [data-settings-search-entry="usage-limit-resets"])
+        [role="tabpanel"] > :not(:last-child)::after {
+        inset-inline: 0 !important;
+      }
     `],
 
     ['aero-settings-clear-tablists', String.raw`
