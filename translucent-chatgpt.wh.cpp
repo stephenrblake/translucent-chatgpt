@@ -2,7 +2,7 @@
 // @id              translucent-chatgpt
 // @name            Translucent ChatGPT
 // @description     Adjustable glass transparency throughout the ChatGPT app
-// @version         1.0
+// @version         1.1
 // @author          stephenrblake
 // @github          https://github.com/stephenrblake
 // @include         ChatGPT.exe
