@@ -30,7 +30,7 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 4. In Windhawk, choose a transparency preset and save. Select **Custom** to adjust the sidebar and top bar separately from the chat pane.
 5. In ChatGPT, choose **File → New Window**. Once the new window opens, close the old one.
 
-**Repeat step 5 after changing the mod settings, updating the mod or disabling it.** You can also fully quit and reopen ChatGPT.
+**Experimental live settings.** On a standard Windhawk installation, saving settings updates open windows that loaded this build. Suspended windows may catch up when shown. If a window stays unchanged, or after updating or disabling the mod, repeat step 5. You can also fully quit and reopen ChatGPT.
 
 ## Options
 
@@ -65,7 +65,7 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 /*
 - Transparency: full
   $name: Transparency
-  $description: After saving, choose File → New Window in ChatGPT, then close the old window.
+  $description: Save to update open windows. If a window stays unchanged, choose File → New Window.
   $options:
   - full: More transparent
   - balanced: Balanced
@@ -87,7 +87,7 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
   #! $showIf: {Transparency: custom}
 - DisableTooltips: false
   $name: Disable tooltips
-  $description: Hide tooltips in ChatGPT. After saving, choose File → New Window, then close the old window.
+  $description: Hide tooltips in ChatGPT.
 - UseOpenAISans: false
   $name: Use OpenAI Sans for interface text
   $description: Sets the initial font. The font button in ChatGPT Settings changes only the current window.
@@ -138,11 +138,12 @@ struct RendererScripts {
 
 ValuePredicate g_isTrue = nullptr;
 ValuePredicate g_terminating = nullptr;
-CallFunction g_callTarget = nullptr;
+std::atomic<ULONGLONG> g_refreshUntil = 0;
+unsigned g_pendingOwners = 0;
 CallFunction g_call = nullptr;
 std::atomic<DWORD> g_ownerThread = 0;
-// A renderer can host more than one document. Settings replacements and
-// reloads can overcount, so the unload wait is always bounded.
+// A renderer may host several documents. Reloads can overcount owners,
+// so both refresh attempts and teardown waits are bounded.
 std::atomic<unsigned> g_possibleOwners = 0;
 RunScript g_run = nullptr;
 RunScriptWithOptions g_runWithOptions = nullptr;
@@ -151,7 +152,7 @@ NewString g_newString = nullptr;
 CompileScript g_compileScript = nullptr;
 thread_local bool g_runningHook = false;
 // Windhawk can deliver settings changes while a renderer is executing.
-// Only the short pointer exchange uses this lock.
+// The lock protects the snapshot and its pending owner count, never V8.
 SRWLOCK g_settingsLock = SRWLOCK_INIT;
 std::shared_ptr<const RendererScripts> g_scripts;
 std::atomic<bool> g_stopping = false;
@@ -591,6 +592,7 @@ function installAero(settings) {
   )
     return;
   let stopPerformance;
+  let heartbeat;
   const active = [],
     styles = [],
     adopted = [];
@@ -621,6 +623,7 @@ function installAero(settings) {
     lifecycle.disconnect();
     window.removeEventListener('pagehide', onHide);
     document.removeEventListener(replace, dispose);
+    window.clearInterval(heartbeat);
     stopPerformance?.();
     clear();
     if (root.getAttribute(owner) === windowSignature) root.removeAttribute(owner);
@@ -696,6 +699,9 @@ function installAero(settings) {
     window.addEventListener('pagehide', onHide);
     document.addEventListener(replace, dispose);
     root.setAttribute(owner, windowSignature);
+    // Give an idle document a renderer callback. This stores no native pointer.
+    // Timers may be suspended while the app hides or freezes the document.
+    heartbeat = window.setInterval(() => {}, 350);
     // Performance is independent of the app's translucent sidebar preference.
     if (settings[10] === true) {
       try {
@@ -7035,26 +7041,81 @@ const std::string kReleaseDocument = R"RELEASE((()=>{try{
   return !!root && !root.hasAttribute(key);
 }catch{return false;}})())RELEASE";
 
-void LoadRendererSettings() {
-    const auto setting = WindhawkUtils::StringSetting::make(L"Transparency");
-    const std::wstring_view mode = setting.get();
+const std::string kOwnDocument = R"OWN((()=>{try{
+  return document.documentElement?.getAttribute('data-aero-window-settings')?.startsWith(')OWN" +
+    VersionPrefix() + R"OWN(') === true;
+}catch{return false;}})())OWN";
+
+// On installed Windhawk, watch only this mod's configuration. Some renderers
+// stop receiving engine notifications once the application has started.
+HKEY g_settingsKey = nullptr;
+HANDLE g_changed = nullptr;
+
+bool ArmSettingsWatch() {
+    return RegNotifyChangeKeyValue(g_settingsKey, FALSE,
+        REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC,
+        g_changed, TRUE) == ERROR_SUCCESS;
+}
+
+void CloseSettingsWatch() {
+    if (g_settingsKey) RegCloseKey(g_settingsKey);
+    if (g_changed) CloseHandle(g_changed);
+    g_settingsKey = nullptr;
+    g_changed = nullptr;
+}
+
+void OpenSettingsWatch() {
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings",
+            0, KEY_QUERY_VALUE | KEY_NOTIFY | KEY_WOW64_64KEY, &g_settingsKey) != ERROR_SUCCESS)
+        return;
+    g_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_changed || !ArmSettingsWatch())
+        CloseSettingsWatch();
+}
+
+void LoadRendererSettings(bool notify = false, HKEY key = nullptr) {
+    wchar_t buffer[32]{};
+    DWORD bytes = sizeof(buffer);
+    auto setting = key ? WindhawkUtils::StringSetting{} :
+                         WindhawkUtils::StringSetting::make(L"Transparency");
+    if (key && RegGetValueW(key, nullptr, L"Transparency", RRF_RT_REG_SZ, nullptr,
+                            buffer, &bytes) != ERROR_SUCCESS)
+        return;
+    const wchar_t* raw = key ? buffer : setting.get();
+    if (!raw || !*raw) return;
+    const std::wstring_view mode = raw;
+    bool complete = true;
+    auto readInt = [&](PCWSTR name) -> int {
+        if (!key) return Wh_GetIntSetting(name);
+        DWORD value = 0, size = sizeof(value);
+        if (RegGetValueW(key, nullptr, name, RRF_RT_REG_DWORD, nullptr,
+                         &value, &size) != ERROR_SUCCESS)
+            complete = false;
+        return static_cast<int>(value);
+    };
+    if (key && mode != L"custom" && mode != L"balanced" && mode != L"low" && mode != L"full")
+        return;
     const char* preset = mode == L"custom"     ? "custom"
                          : mode == L"balanced" ? "balanced"
                          : mode == L"low"      ? "low"
                                                : "full";
-    const int chrome = std::clamp(Wh_GetIntSetting(L"ChromeTransparency"), 0, 100);
-    const int chat = std::clamp(Wh_GetIntSetting(L"ChatTransparency"), 0, 100);
+
+    const int chrome = std::clamp(readInt(L"ChromeTransparency"), 0, 100);
+    const int chat = std::clamp(readInt(L"ChatTransparency"), 0, 100);
     // Build the document signature and renderer payload from the same flags.
     const bool flags[] = {
-        Wh_GetIntSetting(L"DisableTooltips") != 0,
-        Wh_GetIntSetting(L"UseOpenAISans") != 0,
-        Wh_GetIntSetting(L"AutoHideScrollbars") != 0,
-        Wh_GetIntSetting(L"LargerScrollbars") != 0,
-        Wh_GetIntSetting(L"LargerInterfaceText") != 0,
-        Wh_GetIntSetting(L"OpaqueContextMenus") != 0,
-        Wh_GetIntSetting(L"IMessageStyleDot") != 0,
-        Wh_GetIntSetting(L"EnablePerformanceTweaks") != 0,
+        readInt(L"DisableTooltips") != 0,
+        readInt(L"UseOpenAISans") != 0,
+        readInt(L"AutoHideScrollbars") != 0,
+        readInt(L"LargerScrollbars") != 0,
+        readInt(L"LargerInterfaceText") != 0,
+        readInt(L"OpaqueContextMenus") != 0,
+        readInt(L"IMessageStyleDot") != 0,
+        readInt(L"EnablePerformanceTweaks") != 0,
     };
+    // Never replace a working snapshot with a partial registry save.
+    if (!complete) return;
     std::string signature = VersionPrefix() + preset + "/" +
                             std::to_string(chrome) + "/" + std::to_string(chat);
     std::string payload = std::string("(() => { const aeroSettings = ['") + preset +
@@ -7077,7 +7138,13 @@ void LoadRendererSettings() {
         RendererScripts{std::string(kCheckPrefix) + signature + kCheckSuffix,
                         std::move(payload)});
     AcquireSRWLockExclusive(&g_settingsLock);
-    next.swap(g_scripts);
+    if (!g_scripts || next->check != g_scripts->check) {
+        next.swap(g_scripts);
+        if (notify && !g_stopping.load()) {
+            g_pendingOwners = g_possibleOwners.load();
+            g_refreshUntil.store(GetTickCount64() + 2500);
+        }
+    }
     ReleaseSRWLockExclusive(&g_settingsLock);
 }
 
@@ -7119,8 +7186,17 @@ void ApplyStyle(Handle context) {
     void* isolate = g_getIsolate();
     if (!RunInContext(isolate, context, scripts->check) || g_stopping.load())
         return;
+    const bool replacing = RunInContext(isolate, context, kOwnDocument);
     if (RunInContext(isolate, context, scripts->install)) {
-        g_possibleOwners.fetch_add(1);
+        if (!replacing)
+            g_possibleOwners.fetch_add(1);
+        AcquireSRWLockExclusive(&g_settingsLock);
+        if (scripts == g_scripts && replacing && g_pendingOwners > 0) {
+            if (--g_pendingOwners == 0)
+                g_refreshUntil.store(0);
+        }
+        ReleaseSRWLockExclusive(&g_settingsLock);
+        Wh_Log(L"Applied settings (replacement=%d)", replacing);
         g_ownerThread.store(GetCurrentThreadId());
         if (g_stopping.load())
             ReleaseDocument(context);
@@ -7132,22 +7208,52 @@ struct ScopedRenderCall {
     ~ScopedRenderCall() { g_runningHook = false; }
 };
 
-// While disabling, ordinary Blink callbacks give an active document a
-// chance to release its observers and styles on its own thread. This hook
-// is only requested during shutdown. It has no steady-state callback cost.
-Handle* CallOnUnload(void* function,
-                     Handle* result,
-                     void* isolate,
-                     Handle context,
-                     Handle receiver,
-                     int argc,
-                     Handle* argv) {
-    if (g_runningHook || g_ownerThread.load() != GetCurrentThreadId())
+// Only the renderer owner consumes the auto-reset event. Re-arm before
+// reading so that another save during the snapshot is still noticed.
+void CheckSettingsWatch() {
+    static thread_local ULONGLONG checkAt = 0;
+    static thread_local ULONGLONG readAt = 0;
+    const auto now = GetTickCount64();
+    if (now < checkAt)
+        return;
+    checkAt = now + 40;
+    if (WaitForSingleObject(g_changed, 0) == WAIT_OBJECT_0) {
+        if (!ArmSettingsWatch())
+            Wh_Log(L"Settings watch stopped. Reopen the window to reconnect");
+        readAt = now + 40;
+    } else if (readAt && now >= readAt) {
+        readAt = 0;
+        LoadRendererSettings(true, g_settingsKey);
+    }
+}
+
+// Use only live renderer contexts. Never retain V8 handles between calls.
+Handle* CallWithRefresh(void* function,
+                        Handle* result,
+                        void* isolate,
+                        Handle context,
+                        Handle receiver,
+                        int argc,
+                        Handle* argv) {
+    if (g_runningHook || g_ownerThread.load(std::memory_order_relaxed) != GetCurrentThreadId())
+        return g_call(function, result, isolate, context, receiver, argc, argv);
+    if (g_changed && !g_stopping.load(std::memory_order_relaxed))
+        CheckSettingsWatch();
+    const auto until = g_refreshUntil.load(std::memory_order_relaxed);
+    if (!until && !g_stopping.load(std::memory_order_relaxed))
         return g_call(function, result, isolate, context, receiver, argc, argv);
     ScopedRenderCall guard;
     auto returned = g_call(function, result, isolate, context, receiver, argc, argv);
-    if (result && *result && isolate && g_getIsolate() == isolate)
-        ReleaseDocument(context);
+    if (result && *result && isolate && g_getIsolate() == isolate) {
+        if (g_stopping.load()) {
+            ReleaseDocument(context);
+        } else if (GetTickCount64() <= until) {
+            ApplyStyle(context);
+        } else {
+            auto expired = until;
+            g_refreshUntil.compare_exchange_strong(expired, 0);
+        }
+    }
     return returned;
 }
 
@@ -7204,7 +7310,7 @@ bool InstallRendererHooks(HMODULE chrome) {
         return false;
     }
     // Optional. A changed callback ABI must never be guessed.
-    g_callTarget = reinterpret_cast<CallFunction>(GetProcAddress(
+    auto call = reinterpret_cast<CallFunction>(GetProcAddress(
         chrome,
         "?Call@Function@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@PEAVIsolate@2@"
         "V?$Local@VContext@v8@@@2@V?$Local@VValue@v8@@@2@HQEAV62@@Z"));
@@ -7221,7 +7327,9 @@ bool InstallRendererHooks(HMODULE chrome) {
     const bool optionsHook =
         runWithOptions && WindhawkUtils::SetFunctionHook(
                               runWithOptions, RunWithOptionsHook, &g_runWithOptions);
-    Wh_Log(L"Codex stylesheet hooks: simple=%d options=%d", simpleHook, optionsHook);
+    if ((simpleHook || optionsHook) && call)
+        WindhawkUtils::SetFunctionHook(call, CallWithRefresh, &g_call);
+    Wh_Log(L"Stylesheet hooks: simple=%d options=%d callback=%d", simpleHook, optionsHook, !!g_call);
     return simpleHook || optionsHook;
 }
 
@@ -7296,6 +7404,7 @@ BOOL Wh_ModInit() {
             return FALSE;
         }
     }
+    OpenSettingsWatch();
     LoadRendererSettings();
     return TRUE;
 }
@@ -7308,9 +7417,10 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModSettingsChanged() {
-    // The engine thread must not run V8 code. A renderer picks up the new
-    // snapshot on its next eligible script, or when a window is opened.
-    LoadRendererSettings();
+    Wh_Log(L"Settings notification received");
+    // The watcher coalesces the individual registry writes on the renderer.
+    if (!g_changed)
+        LoadRendererSettings(true);
 }
 
 void Wh_ModBeforeUninit() {
@@ -7322,12 +7432,8 @@ void Wh_ModBeforeUninit() {
     // the UI indefinitely, keep a persistent V8 handle or queue mod code
     // that could run after Windhawk removes the hooks.
     const DWORD owner = g_ownerThread.load();
-    if (!owner || owner == GetCurrentThreadId())
+    if (!owner || owner == GetCurrentThreadId() || !g_call)
         return;
-    if (g_callTarget && WindhawkUtils::SetFunctionHook(g_callTarget, CallOnUnload, &g_call)) {
-        if (!Wh_ApplyHookOperations())
-            Wh_Log(L"Could not enable the temporary cleanup hook");
-    }
     const ULONGLONG start = GetTickCount64();
     while (g_ownerThread.load() && GetTickCount64() - start < 180)
         Sleep(5);
@@ -7338,5 +7444,6 @@ void Wh_ModBeforeUninit() {
 void Wh_ModUninit() {
     // Any still-open document is self-contained and never calls this module.
 
+    CloseSettingsWatch();
     g_scripts.reset();
 }

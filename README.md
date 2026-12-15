@@ -16,7 +16,7 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 4. In Windhawk, choose a transparency preset and save. Select **Custom** to adjust the sidebar and top bar separately from the chat pane.
 5. In ChatGPT, choose **File → New Window**. Once the new window opens, close the old one.
 
-**Repeat step 5 after changing the mod settings, updating the mod or disabling it.** You can also fully quit and reopen ChatGPT.
+**Experimental live settings.** On a standard Windhawk installation, saving settings updates open windows that loaded this build. Suspended windows may catch up when shown. If a window stays unchanged, or after updating or disabling the mod, repeat step 5. You can also fully quit and reopen ChatGPT.
 
 ## Options
 
