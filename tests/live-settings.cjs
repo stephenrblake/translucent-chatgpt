@@ -19,7 +19,7 @@ function exerciseDocument({ js, version, reverse }) {
   const stop = window.clearInterval;
   window.setInterval = (fn, ms, ...args) => {
     const id = start(fn, ms, ...args);
-    if (ms === 350) timers.add(id);
+    timers.add(id);
     return id;
   };
   window.clearInterval = id => {
@@ -31,19 +31,21 @@ function exerciseDocument({ js, version, reverse }) {
     ['low', '30%', '92%'],
     ['balanced', '10%', '50%'],
     ['full', '0%', '0%'],
-    ['custom', '69%', '22%'],
+    ['custom', '31%', '78%'],
+    ['custom', '100%', '0%', 100, 0],
+    ['custom', '0%', '100%', 0, 100],
   ];
   for (let k = 0; k < 256; k++) {
     const mask = reverse ? 255 - k : k;
-    const [preset, chrome, chat] = presets[k % presets.length];
+    const [preset, chrome, chat, edge = 31, body = 78] = presets[k % presets.length];
     const flags = Array.from({ length: 8 }, (_, i) => Boolean(mask & (1 << i)));
-    const settings = [preset, 31, 78, ...flags];
+    const settings = [preset, edge, body, ...flags];
     const signature = version + '/' + settings.join('/');
     apply(settings, signature, location);
     apply(settings, signature, location);
     if (
       root.getAttribute(key) !== signature ||
-      timers.size !== 1 ||
+      timers.size !== 0 ||
       document.querySelectorAll('style[data-codex-aero-section="base"]').length !== 1 ||
       root.style.getPropertyValue('--aero-chrome-tint') !== chrome ||
       root.style.getPropertyValue('--aero-chat-tint') !== chat

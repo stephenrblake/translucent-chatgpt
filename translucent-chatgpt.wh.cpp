@@ -69,16 +69,16 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
   - balanced: Balanced
   - low: More opaque
   - custom: Custom
-- ChromeTransparency: 90
-  $name: Sidebar and top bar transparency (%)
-  $description: Used in Custom. 0 is opaque and 100 adds no tint.
+- ChromeOpacity: 10
+  $name: Sidebar and top bar opacity (%)
+  $description: Used in Custom. 0 adds no tint and 100 is opaque.
   #! $min: 0
   #! $max: 100
   #! $format: slider
   #! $showIf: {Transparency: custom}
-- ChatTransparency: 50
-  $name: Chat pane transparency (%)
-  $description: Used in Custom. 0 is opaque and 100 adds no tint.
+- ChatOpacity: 50
+  $name: Chat pane opacity (%)
+  $description: Used in Custom. 0 adds no tint and 100 is opaque.
   #! $min: 0
   #! $max: 100
   #! $format: slider
@@ -113,7 +113,7 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 #include <windhawk_utils.h>
 #include <algorithm>
 #include <atomic>
-#include <memory>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -129,30 +129,15 @@ using CompileScript = Handle* (*)(Handle*, Handle, Handle, void*);
 
 using ValuePredicate = bool (*)(Handle);
 using CallFunction = Handle* (*)(void*, Handle*, void*, Handle, Handle, int, Handle*);
-struct RendererScripts {
-    std::string check;
-    std::string install;
-};
-
 ValuePredicate g_isTrue = nullptr;
 ValuePredicate g_terminating = nullptr;
-std::atomic<ULONGLONG> g_refreshUntil = 0;
-unsigned g_pendingOwners = 0;
 CallFunction g_call = nullptr;
-std::atomic<DWORD> g_ownerThread = 0;
-// A renderer may host several documents. Reloads can overcount owners,
-// so both refresh attempts and teardown waits are bounded.
-std::atomic<unsigned> g_possibleOwners = 0;
 RunScript g_run = nullptr;
 RunScriptWithOptions g_runWithOptions = nullptr;
 GetIsolate g_getIsolate = nullptr;
 NewString g_newString = nullptr;
 CompileScript g_compileScript = nullptr;
 thread_local bool g_runningHook = false;
-// Windhawk can deliver settings changes while a renderer is executing.
-// The lock protects the snapshot and its pending owner count, never V8.
-SRWLOCK g_settingsLock = SRWLOCK_INIT;
-std::shared_ptr<const RendererScripts> g_scripts;
 std::atomic<bool> g_stopping = false;
 
 // Keep the renderer readable in this single-file mod. It has no native callback
@@ -475,7 +460,6 @@ function installAero(settings) {
   )
     return;
   let stopPerformance;
-  let heartbeat;
   const active = [],
     styles = [],
     adopted = [];
@@ -506,7 +490,6 @@ function installAero(settings) {
     lifecycle.disconnect();
     window.removeEventListener('pagehide', onHide);
     document.removeEventListener(replace, dispose);
-    window.clearInterval(heartbeat);
     stopPerformance?.();
     clear();
     if (root.getAttribute(owner) === windowSignature) root.removeAttribute(owner);
@@ -582,9 +565,6 @@ function installAero(settings) {
     window.addEventListener('pagehide', onHide);
     document.addEventListener(replace, dispose);
     root.setAttribute(owner, windowSignature);
-    // Give an idle document a renderer callback. This stores no native pointer.
-    // Timers may be suspended while the app hides or freezes the document.
-    heartbeat = window.setInterval(() => {}, 350);
     // Performance is independent of the app's translucent sidebar preference.
     if (settings[10] === true) {
       try {
@@ -2766,10 +2746,10 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   return { stop };
 }
 
-// Each number is opacity in percent. Custom sliders specify transparency.
+// Each number is opacity in percent.
 // The stock frame covers the entire window. Its rounded surface sits on top.
 function installTransparencyPreset(root, [preset, chrome, chat]) {
-  const [edge, body] = preset === 'custom' ? [100 - chrome, 100 - chat]
+  const [edge, body] = preset === 'custom' ? [chrome, chat]
     : preset === 'low' ? [30, 92]
     : preset === 'balanced' ? [10, 50]
     : [0, 0];
@@ -7074,17 +7054,121 @@ return !document.documentElement ||
   document.documentElement.getAttribute('data-aero-window-settings') === windowSignature;
 )JS";
 
-// A boolean result keeps the check independent of V8's internal value layout.
-// Users can open multiple windows in the same app. A thread ID is only a
-// hint for best-effort teardown, never a cache key for applying the mod.
-constexpr char kCheckPrefix[] = R"CHECK((()=>{try{
-  return typeof window !== 'undefined' && typeof document !== 'undefined' &&
-    window.top === window && location.origin === 'app://-' &&
-    location.pathname === '/index.html' &&
-    typeof window.MutationObserver === 'function' && typeof CSSStyleSheet === 'function' &&
-    document.documentElement?.getAttribute('data-aero-window-settings') !== ')CHECK";
-constexpr char kCheckSuffix[] = R"CHECK(';
-}catch{return false;}})())CHECK";
+// Run once in Owl's browser process. The socket only carries settings, never
+// executable text. Its close event outlives the DLL and owns all JS teardown.
+constexpr char kLive[] = R"LIVE(
+function connect(electron, socket, session, install) {
+  const { app, webContents } = electron;
+  const windows = new Map();
+  let latest, closed = false, input = '';
+
+  // This function is serialized into each top-level app document. Keep the
+  // installer there so subsequent saves only send a small settings array.
+  function update(owner, settings, installer) {
+    if (window.top !== window || location.origin !== 'app://-' ||
+        location.pathname !== '/index.html') return false;
+    const key = Symbol.for('windhawk.translucent-chatgpt');
+    const old = window[key];
+    if (!settings) {
+      if (old?.owner === owner) {
+        delete window[key];
+        document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
+      }
+      return true;
+    }
+    if (old?.owner !== owner) {
+      if (!installer) return false;
+      document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
+      window[key] = { owner, installer };
+    }
+    const signature = settings.join('/');
+    window[key].installer(settings.slice(1), signature);
+    return document.documentElement?.getAttribute('data-aero-window-settings') === signature;
+  }
+
+  const prefix = '(' + update + ')(' + JSON.stringify(session) + ',';
+  const eligible = c => !c.isDestroyed() && c.getType() === 'window' &&
+    c.getURL().split(/[?#]/, 1)[0] === 'app://-/index.html';
+
+  // A suspended window must never stall its siblings. Keep only the newest
+  // pending save while that window's current execution is in flight.
+  async function drain(c, state) {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      while (state.pending && !closed && eligible(c)) {
+        const next = state.pending;
+        state.pending = null;
+        const code = prefix + JSON.stringify(next);
+        try {
+          if (state.installed && await c.executeJavaScript(code + ')')) continue;
+          if (!closed && eligible(c))
+            state.installed = await c.executeJavaScript(code + ',' + install + ')');
+        } catch {
+          // Navigation can destroy a context between discovery and delivery.
+          state.installed = false;
+        }
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+  function schedule(c, state) {
+    if (!closed && latest && eligible(c)) {
+      state.pending = latest;
+      void drain(c, state);
+    }
+  }
+  function track(_, c) {
+    if (closed || c.isDestroyed() || c.getType() !== 'window' || windows.has(c)) return;
+    const state = {
+      loaded() {
+        state.installed = false;
+        schedule(c, state);
+      },
+      destroyed() { windows.delete(c); },
+    };
+    windows.set(c, state);
+    c.on('did-finish-load', state.loaded);
+    c.once('destroyed', state.destroyed);
+    schedule(c, state);
+  }
+  function stop() {
+    if (closed) return;
+    closed = true;
+    app.off('web-contents-created', track);
+    for (const [c, state] of windows) {
+      c.off('did-finish-load', state.loaded);
+      c.off('destroyed', state.destroyed);
+      if (eligible(c)) c.executeJavaScript(prefix + 'null)').catch(() => {});
+    }
+    windows.clear();
+    socket.destroy();
+  }
+  socket.on('error', stop);
+  socket.on('close', stop);
+  socket.on('data', chunk => {
+    input += chunk;
+    const lines = input.split('\n');
+    input = lines.pop();
+    if (input.length > 512) return stop();
+    if (!lines.length) return;
+    const line = lines.at(-1);
+    if (!/^[\w.+-]+\/(balanced|low|full|custom)\/\d{1,3}\/\d{1,3}(\/(true|false)){8}$/.test(line))
+      return stop();
+    if (latest?.join('/') === line) return;
+    const [version, preset, chrome, chat, ...flags] = line.split('/');
+    latest = [version, preset, +chrome, +chat, ...flags.map(x => x === 'true')];
+    for (const [c, state] of windows) schedule(c, state);
+  });
+  socket.unref();
+  app.on('web-contents-created', track);
+  app.whenReady().then(() => {
+    if (!closed) for (const c of webContents.getAllWebContents()) track(null, c);
+  }).catch(stop);
+}
+)LIVE";
+
 
 // Windhawk supplies the metadata version as a wide string. Only version
 // characters can be embedded directly in a quoted JavaScript string.
@@ -7096,124 +7180,35 @@ std::string VersionPrefix() {
     return std::string(version.begin(), version.end()) + "/";
 }
 
-const std::string kReleaseDocument = R"RELEASE((()=>{try{
-  if (typeof window === 'undefined' || typeof document === 'undefined' ||
-      window.top !== window || location.origin !== 'app://-' ||
-      location.pathname !== '/index.html') return false;
-  const root = document.documentElement, key = 'data-aero-window-settings';
-  if (root && !root.getAttribute(key)?.startsWith(')RELEASE" + VersionPrefix() + R"RELEASE(')) return false;
-  document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
-  return !!root && !root.hasAttribute(key);
-}catch{return false;}})())RELEASE";
-
-const std::string kOwnDocument = R"OWN((()=>{try{
-  return document.documentElement?.getAttribute('data-aero-window-settings')?.startsWith(')OWN" +
-    VersionPrefix() + R"OWN(') === true;
-}catch{return false;}})())OWN";
-
-// On installed Windhawk, watch only this mod's configuration. Some renderers
-// stop receiving engine notifications once the application has started.
-HKEY g_settingsKey = nullptr;
-HANDLE g_changed = nullptr;
-
-bool ArmSettingsWatch() {
-    return RegNotifyChangeKeyValue(g_settingsKey, FALSE,
-        REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC,
-        g_changed, TRUE) == ERROR_SUCCESS;
-}
-
-void CloseSettingsWatch() {
-    if (g_settingsKey) RegCloseKey(g_settingsKey);
-    if (g_changed) CloseHandle(g_changed);
-    g_settingsKey = nullptr;
-    g_changed = nullptr;
-}
-
-void OpenSettingsWatch() {
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-            L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings",
-            0, KEY_QUERY_VALUE | KEY_NOTIFY | KEY_WOW64_64KEY, &g_settingsKey) != ERROR_SUCCESS)
-        return;
-    g_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!g_changed || !ArmSettingsWatch())
-        CloseSettingsWatch();
-}
-
-void LoadRendererSettings(bool notify = false, HKEY key = nullptr) {
-    wchar_t buffer[32]{};
-    DWORD bytes = sizeof(buffer);
-    auto setting = key ? WindhawkUtils::StringSetting{} :
-                         WindhawkUtils::StringSetting::make(L"Transparency");
-    if (key && RegGetValueW(key, nullptr, L"Transparency", RRF_RT_REG_SZ, nullptr,
-                            buffer, &bytes) != ERROR_SUCCESS)
-        return;
-    const wchar_t* raw = key ? buffer : setting.get();
-    if (!raw || !*raw) return;
-    const std::wstring_view mode = raw;
-    bool complete = true;
-    auto readInt = [&](PCWSTR name) -> int {
-        if (!key) return Wh_GetIntSetting(name);
-        DWORD value = 0, size = sizeof(value);
-        if (RegGetValueW(key, nullptr, name, RRF_RT_REG_DWORD, nullptr,
-                         &value, &size) != ERROR_SUCCESS)
-            complete = false;
-        return static_cast<int>(value);
-    };
-    if (key && mode != L"custom" && mode != L"balanced" && mode != L"low" && mode != L"full")
-        return;
+std::string ReadSettings() {
+    auto setting = WindhawkUtils::StringSetting::make(L"Transparency");
+    if (!setting.get() || !*setting.get()) return {};
+    const std::wstring_view mode = setting.get();
     const char* preset = mode == L"custom"     ? "custom"
                          : mode == L"balanced" ? "balanced"
                          : mode == L"low"      ? "low"
                                                : "full";
 
-    const int chrome = std::clamp(readInt(L"ChromeTransparency"), 0, 100);
-    const int chat = std::clamp(readInt(L"ChatTransparency"), 0, 100);
+    const int chrome = std::clamp(Wh_GetIntSetting(L"ChromeOpacity"), 0, 100);
+    const int chat = std::clamp(Wh_GetIntSetting(L"ChatOpacity"), 0, 100);
     // Build the document signature and renderer payload from the same flags.
     const bool flags[] = {
-        readInt(L"DisableTooltips") != 0,
-        readInt(L"UseOpenAISans") != 0,
-        readInt(L"AutoHideScrollbars") != 0,
-        readInt(L"LargerScrollbars") != 0,
-        readInt(L"LargerInterfaceText") != 0,
-        readInt(L"OpaqueContextMenus") != 0,
-        readInt(L"IMessageStyleDot") != 0,
-        readInt(L"EnablePerformanceTweaks") != 0,
+        Wh_GetIntSetting(L"DisableTooltips") != 0,
+        Wh_GetIntSetting(L"UseOpenAISans") != 0,
+        Wh_GetIntSetting(L"AutoHideScrollbars") != 0,
+        Wh_GetIntSetting(L"LargerScrollbars") != 0,
+        Wh_GetIntSetting(L"LargerInterfaceText") != 0,
+        Wh_GetIntSetting(L"OpaqueContextMenus") != 0,
+        Wh_GetIntSetting(L"IMessageStyleDot") != 0,
+        Wh_GetIntSetting(L"EnablePerformanceTweaks") != 0,
     };
-    // Never replace a working snapshot with a partial registry save.
-    if (!complete) return;
     std::string signature = VersionPrefix() + preset + "/" +
                             std::to_string(chrome) + "/" + std::to_string(chat);
-    std::string payload = std::string("(() => { const aeroSettings = ['") + preset +
-                          "'," + std::to_string(chrome) + "," + std::to_string(chat);
-    for (bool enabled : flags) {
+    for (bool enabled : flags)
         signature += enabled ? "/true" : "/false";
-        payload += enabled ? ",true" : ",false";
-    }
-    // The probe and the document must agree on exactly the same signature.
-    // Keep installer exceptions separate from the app's own script result.
-    payload += "];\nconst windowSignature = '" + signature + "';\ntry {\n";
-    payload += kApplyStyle;
-    payload += R"JSEND(
-} catch (error) {
-  console.error('Translucent ChatGPT could not initialize', error);
-  return false;
-}
-})();)JSEND";
-    std::shared_ptr<const RendererScripts> next = std::make_shared<RendererScripts>(
-        RendererScripts{std::string(kCheckPrefix) + signature + kCheckSuffix,
-                        std::move(payload)});
-    AcquireSRWLockExclusive(&g_settingsLock);
-    if (!g_scripts || next->check != g_scripts->check) {
-        next.swap(g_scripts);
-        if (notify && !g_stopping.load()) {
-            g_pendingOwners = g_possibleOwners.load();
-            g_refreshUntil.store(GetTickCount64() + 2500);
-        }
-    }
-    ReleaseSRWLockExclusive(&g_settingsLock);
+    return signature + "\n";
 }
 
-// Only the calling renderer owns these handles. No cross-thread V8 operations.
 bool RunInContext(void* isolate, Handle context, std::string_view text) {
     if (!isolate || !context || g_terminating(isolate))
         return false;
@@ -7233,128 +7228,111 @@ bool RunInContext(void* isolate, Handle context, std::string_view text) {
     return result && g_isTrue(result);
 }
 
-void ReleaseDocument(Handle context) {
-    if (g_ownerThread.load() != GetCurrentThreadId())
-        return;
-    if (RunInContext(g_getIsolate(), context, kReleaseDocument) &&
-        g_possibleOwners.fetch_sub(1) == 1) {
-        g_ownerThread.store(0);
-    }
+// The browser process is the only Windhawk client. Keep Node and V8 handles
+// on their own thread. A local, single-instance pipe lets Node wait on its
+// existing event loop and receive EOF on unload, even while JS is suspended.
+HANDLE g_pipe = INVALID_HANDLE_VALUE;
+HANDLE g_stop = nullptr, g_changed = nullptr, g_worker = nullptr;
+std::string g_bootstrap;
+std::atomic<bool> g_connected = false;
+SRWLOCK g_installLock = SRWLOCK_INIT;
+void* g_callTarget = nullptr;
+
+bool FinishIo(OVERLAPPED& op) {
+    if (GetLastError() != ERROR_IO_PENDING)
+        return false;
+    HANDLE events[] = {g_stop, op.hEvent};
+    if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 1)
+        CancelIoEx(g_pipe, &op);
+    DWORD bytes;
+    return GetOverlappedResult(g_pipe, &op, &bytes, TRUE) != FALSE;
 }
 
-void ApplyStyle(Handle context) {
-    AcquireSRWLockShared(&g_settingsLock);
-    auto scripts = g_scripts;
-    ReleaseSRWLockShared(&g_settingsLock);
-    if (!scripts)
-        return;
-    void* isolate = g_getIsolate();
-    if (!RunInContext(isolate, context, scripts->check) || g_stopping.load())
-        return;
-    const bool replacing = RunInContext(isolate, context, kOwnDocument);
-    if (RunInContext(isolate, context, scripts->install)) {
-        if (!replacing)
-            g_possibleOwners.fetch_add(1);
-        AcquireSRWLockExclusive(&g_settingsLock);
-        if (scripts == g_scripts && replacing && g_pendingOwners > 0) {
-            if (--g_pendingOwners == 0)
-                g_refreshUntil.store(0);
+DWORD WINAPI SendSettings(void*) {
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!done) return 1;
+    OVERLAPPED op{};
+    op.hEvent = done;
+    ULONG client = 0;
+    if ((ConnectNamedPipe(g_pipe, &op) || GetLastError() == ERROR_PIPE_CONNECTED ||
+         FinishIo(op)) && GetNamedPipeClientProcessId(g_pipe, &client) &&
+        client == GetCurrentProcessId()) {
+        // The socket is now independent of V8 hooks. Retire the hot hook
+        // from this worker, never from inside the hooked call.
+        AcquireSRWLockExclusive(&g_installLock);
+        if (!g_stopping.load() && g_callTarget && Wh_RemoveFunctionHook(g_callTarget))
+            Wh_ApplyHookOperations();
+        ReleaseSRWLockExclusive(&g_installLock);
+        HANDLE events[] = {g_stop, g_changed};
+        std::string previous;
+        while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+            auto line = ReadSettings();
+            if (line.empty() || line == previous) continue;
+            op = {};
+            op.hEvent = done;
+            ResetEvent(done);
+            DWORD bytes;
+            if (!WriteFile(g_pipe, line.data(), static_cast<DWORD>(line.size()), &bytes, &op) &&
+                !FinishIo(op)) break;
+            previous = std::move(line);
         }
-        ReleaseSRWLockExclusive(&g_settingsLock);
-        Wh_Log(L"Applied settings (replacement=%d)", replacing);
-        g_ownerThread.store(GetCurrentThreadId());
-        if (g_stopping.load())
-            ReleaseDocument(context);
     }
+    CloseHandle(done);
+    return 0;
 }
 
-struct ScopedRenderCall {
-    ScopedRenderCall() { g_runningHook = true; }
-    ~ScopedRenderCall() { g_runningHook = false; }
-};
-
-// Only the renderer owner consumes the auto-reset event. Re-arm before
-// reading so that another save during the snapshot is still noticed.
-void CheckSettingsWatch() {
-    static thread_local ULONGLONG checkAt = 0;
-    static thread_local ULONGLONG readAt = 0;
-    const auto now = GetTickCount64();
-    if (now < checkAt)
-        return;
-    checkAt = now + 40;
-    if (WaitForSingleObject(g_changed, 0) == WAIT_OBJECT_0) {
-        if (!ArmSettingsWatch())
-            Wh_Log(L"Settings watch stopped. Reopen the window to reconnect");
-        readAt = now + 40;
-    } else if (readAt && now >= readAt) {
-        readAt = 0;
-        LoadRendererSettings(true, g_settingsKey);
+void CloseChannel() {
+    if (g_worker) {
+        SetEvent(g_stop);
+        WaitForSingleObject(g_worker, INFINITE);
+        CloseHandle(g_worker);
     }
+    if (g_pipe != INVALID_HANDLE_VALUE) CloseHandle(g_pipe);
+    if (g_changed) CloseHandle(g_changed);
+    if (g_stop) CloseHandle(g_stop);
 }
 
-// Use only live renderer contexts. Never retain V8 handles between calls.
-Handle* CallWithRefresh(void* function,
-                        Handle* result,
-                        void* isolate,
-                        Handle context,
-                        Handle receiver,
-                        int argc,
-                        Handle* argv) {
-    if (g_runningHook || g_ownerThread.load(std::memory_order_relaxed) != GetCurrentThreadId())
-        return g_call(function, result, isolate, context, receiver, argc, argv);
-    if (g_changed && !g_stopping.load(std::memory_order_relaxed))
-        CheckSettingsWatch();
-    const auto until = g_refreshUntil.load(std::memory_order_relaxed);
-    if (!until && !g_stopping.load(std::memory_order_relaxed))
-        return g_call(function, result, isolate, context, receiver, argc, argv);
-    ScopedRenderCall guard;
+bool OpenChannel() {
+    std::random_device random;
+    const auto session = std::to_string(GetCurrentProcessId()) + "-" +
+                         std::to_string(random()) + "-" + std::to_string(random());
+    const auto path = R"(\\.\pipe\translucent-chatgpt-)" + session;
+    g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_changed = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+    g_pipe = CreateNamedPipeA(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 4096, 4096, 0, nullptr);
+    if (!g_stop || !g_changed || g_pipe == INVALID_HANDLE_VALUE) return false;
+    g_bootstrap = std::string(R"BOOT((()=>{try{
+      const load = process.getBuiltinModule.bind(process);
+      const electron = load('module').createRequire(process.execPath)('electron');
+      if (!electron?.app || !electron?.webContents) return false;
+      const socket = load('net').createConnection('\\\\.\\pipe\\translucent-chatgpt-)BOOT") +
+        session + "');\n(" + kLive + ")(electron,socket,'" + session +
+        "',function(aeroSettings,windowSignature){\n" + kApplyStyle +
+        "\n});return true;}catch{return false}})()";
+    return true;
+}
+
+// Only bootstrap from a live browser callback, never a worker or renderer.
+Handle* Bootstrap(void* function, Handle* result, void* isolate, Handle context,
+                  Handle receiver, int argc, Handle* argv) {
     auto returned = g_call(function, result, isolate, context, receiver, argc, argv);
-    if (result && *result && isolate && g_getIsolate() == isolate) {
-        if (g_stopping.load()) {
-            ReleaseDocument(context);
-        } else if (GetTickCount64() <= until) {
-            ApplyStyle(context);
-        } else {
-            auto expired = until;
-            g_refreshUntil.compare_exchange_strong(expired, 0);
-        }
+    if (!g_connected.load() && !g_stopping.load() && !g_runningHook &&
+        result && *result && isolate && g_getIsolate() == isolate) {
+        g_runningHook = true;
+        if (RunInContext(isolate, context, R"CHECK((()=>{try{
+            return typeof process === 'object' && process.type === 'browser' &&
+              typeof process.getBuiltinModule === 'function';
+        }catch{return false}})())CHECK") && RunInContext(isolate, context, g_bootstrap))
+            g_connected.store(true);
+        g_runningHook = false;
     }
     return returned;
 }
 
-template <class Original, class... Args>
-Handle* RunWithStyle(Original run,
-                     void* script,
-                     Handle* result,
-                     Handle context,
-                     Args... args) {
-    if (g_runningHook) {
-        return run(script, result, context, args...);
-    }
 
-    ScopedRenderCall guard;
-    Handle* returned = run(script, result, context, args...);
-    if (result && *result) {
-        if (g_stopping.load())
-            ReleaseDocument(context);
-        else
-            ApplyStyle(context);
-    }
-    return returned;
-}
-
-Handle* RunHook(void* script, Handle* result, Handle context) {
-    return RunWithStyle(g_run, script, result, context);
-}
-
-Handle* RunWithOptionsHook(void* script,
-                           Handle* result,
-                           Handle context,
-                           Handle options) {
-    return RunWithStyle(g_runWithOptions, script, result, context, options);
-}
-
-bool InstallRendererHooks(HMODULE chrome) {
+bool InstallBrowserHook(HMODULE chrome) {
     g_getIsolate = reinterpret_cast<GetIsolate>(
         GetProcAddress(chrome, "?GetCurrent@Isolate@v8@@SAPEAV12@XZ"));
     g_newString = reinterpret_cast<NewString>(
@@ -7371,7 +7349,7 @@ bool InstallRendererHooks(HMODULE chrome) {
         GetProcAddress(chrome, "?IsExecutionTerminating@Isolate@v8@@QEAA_NXZ"));
     if (!g_getIsolate || !g_newString || !g_compileScript || !g_isTrue ||
         !g_terminating) {
-        Wh_Log(L"Unsupported ChatGPT renderer, missing V8 exports");
+        Wh_Log(L"Unsupported ChatGPT browser, missing V8 exports");
         return false;
     }
     // Optional. A changed callback ABI must never be guessed.
@@ -7388,14 +7366,11 @@ bool InstallRendererHooks(HMODULE chrome) {
         GetProcAddress(chrome,
                        "?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@"
                        "VContext@v8@@@2@V?$Local@VData@v8@@@2@@Z"));
-    const bool simpleHook = run && WindhawkUtils::SetFunctionHook(run, RunHook, &g_run);
-    const bool optionsHook =
-        runWithOptions && WindhawkUtils::SetFunctionHook(
-                              runWithOptions, RunWithOptionsHook, &g_runWithOptions);
-    if ((simpleHook || optionsHook) && call)
-        WindhawkUtils::SetFunctionHook(call, CallWithRefresh, &g_call);
-    Wh_Log(L"Stylesheet hooks: simple=%d options=%d callback=%d", simpleHook, optionsHook, !!g_call);
-    return simpleHook || optionsHook;
+    if (!call || (!run && !runWithOptions)) return false;
+    g_run = run;
+    g_runWithOptions = runWithOptions;
+    g_callTarget = reinterpret_cast<void*>(call);
+    return WindhawkUtils::SetFunctionHook(call, Bootstrap, &g_call);
 }
 
 using LoadLibraryExFn = decltype(&LoadLibraryExW);
@@ -7404,13 +7379,12 @@ std::atomic<bool> g_attempted = false;
 
 // One thread handles late initialization. A load that races the first
 // module lookup is also checked in Wh_ModAfterInit.
-SRWLOCK g_installLock = SRWLOCK_INIT;
 
 void InstallAfterLoad(HMODULE module) {
     AcquireSRWLockExclusive(&g_installLock);
-    if (!g_stopping.load() && InstallRendererHooks(module)) {
+    if (!g_stopping.load() && InstallBrowserHook(module)) {
         if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"Unable to apply the renderer hooks");
+            Wh_Log(L"Unable to apply the browser hook");
         }
     }
     ReleaseSRWLockExclusive(&g_installLock);
@@ -7432,7 +7406,7 @@ HMODULE WINAPI LoadLibraryExHook(LPCWSTR path, HANDLE file, DWORD flags) {
     return module;
 }
 
-bool IsChatRenderer() {
+bool IsChatBrowser() {
     wchar_t path[32768];
     DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     if (!length || length == ARRAYSIZE(path))
@@ -7444,20 +7418,13 @@ bool IsChatRenderer() {
         return false;
     }
     const std::wstring_view command(GetCommandLineW());
-    constexpr std::wstring_view type = L" --type=renderer";
-    const auto i = command.find(type);
-    if (i == std::wstring_view::npos)
-        return false;
-    const auto end = i + type.size();
-    return end == command.size() || command[end] == L' ' || command[end] == L'\t';
+    return command.find(L" --type=") == command.npos;
 }
 
-BOOL Wh_ModInit() {
-    if (!IsChatRenderer())
-        return FALSE;
+bool InitializeHook() {
     if (auto chrome = GetModuleHandleW(L"chrome.dll")) {
         g_attempted.store(true);
-        if (!InstallRendererHooks(chrome))
+        if (!InstallBrowserHook(chrome))
             return FALSE;
     } else {
         HMODULE base = GetModuleHandleW(L"kernelbase.dll");
@@ -7469,12 +7436,20 @@ BOOL Wh_ModInit() {
             return FALSE;
         }
     }
-    OpenSettingsWatch();
-    LoadRendererSettings();
+
     return TRUE;
 }
 
+BOOL Wh_ModInit() {
+    if (!IsChatBrowser()) return FALSE;
+    if (OpenChannel() && InitializeHook()) return TRUE;
+    CloseChannel();
+    return FALSE;
+}
+
 void Wh_ModAfterInit() {
+    g_worker = CreateThread(nullptr, 0, SendSettings, nullptr, 0, nullptr);
+    if (!g_worker) Wh_Log(L"Could not start settings delivery");
     if (auto chrome = GetModuleHandleW(L"chrome.dll")) {
         if (!g_attempted.exchange(true))
             InstallAfterLoad(chrome);
@@ -7482,33 +7457,17 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModSettingsChanged() {
-    Wh_Log(L"Settings notification received");
-    // The watcher coalesces the individual registry writes on the renderer.
-    if (!g_changed)
-        LoadRendererSettings(true);
+    SetEvent(g_changed);
 }
 
 void Wh_ModBeforeUninit() {
     g_stopping.store(true);
+    SetEvent(g_stop);
     AcquireSRWLockExclusive(&g_installLock);
     ReleaseSRWLockExclusive(&g_installLock);
-
-    // A frozen renderer may not run any more callbacks. Never wait on
-    // the UI indefinitely, keep a persistent V8 handle or queue mod code
-    // that could run after Windhawk removes the hooks.
-    const DWORD owner = g_ownerThread.load();
-    if (!owner || owner == GetCurrentThreadId() || !g_call)
-        return;
-    const ULONGLONG start = GetTickCount64();
-    while (g_ownerThread.load() && GetTickCount64() - start < 180)
-        Sleep(5);
-    if (g_ownerThread.load())
-        Wh_Log(L"Some documents unconfirmed. Close old ChatGPT windows if needed");
+    if (g_worker) WaitForSingleObject(g_worker, INFINITE);
 }
 
 void Wh_ModUninit() {
-    // Any still-open document is self-contained and never calls this module.
-
-    CloseSettingsWatch();
-    g_scripts.reset();
+    CloseChannel();
 }
