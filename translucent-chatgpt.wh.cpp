@@ -173,6 +173,13 @@ function installPerformance() {
   // Give focus and an open action menu precedence over pointer hover.
   const supportsReservation = CSS.supports('height', 'attr(data-wh-reserved-height px,0px)');
   const rules = [`
+    /* The shell animates these inherited widths every frame. Only the shell
+       needs them. Let the transcript reflow with its viewport without
+       invalidating the style of every message as the sidebar moves. */
+    ${transcriptInView} {
+      --app-shell-animated-left-panel-width: initial;
+      --app-shell-left-panel-width: initial;
+    }
     @media (hover: hover) {
       .thread-scroll-container[${fast}] :is([data-turn-key],[data-message-id])
         [class~="[--actions-opacity:0]"]:not(:focus-within):not(:has([aria-expanded="true"])) {
@@ -508,8 +515,9 @@ function installAero(settings) {
     installed = true;
     try {
       // Keep the source sections separate for review. Mount fixed styles as
-      // one sheet in source order. The viewer still toggles independently.
+      // one sheet in source order. View-specific sheets toggle independently.
       const options = {
+        surfaces: new Map(),
         disableTooltips: settings[3] === true,
         openAISans: settings[4] === true,
         autoHide: settings[5] !== false,
@@ -519,6 +527,16 @@ function installAero(settings) {
         dotHeader: settings[9] !== false,
       };
       const { disableTooltips: hideTips, autoHide, largerBars, largerText, opaqueMenus } = options;
+      // Chromium invalidates unrelated descendants on sidebar changes for
+      // some :has() rules, even if their views are absent. Keep those sheets
+      // inactive until their owning surfaces mount.
+      const conditional = new Map([
+        ['aero-settings-pages', '[data-settings-panel]'],
+        ['aero-dot-controls', '[data-orbit-profile-trigger],[data-control-group][aria-label="Dot controls"]'],
+        ['aero-active-preview-backing', '.pdfPreviewPage,section.bg-background-artifact-preview,section.bg-surface .max-w-sm h2[aria-label]'],
+        ['aero-guide-callout-glass', coachmark],
+      ]);
+      const sections = new Map();
       const rules = [];
       let viewer, startup;
       for (const [name, text] of styleSections()) {
@@ -531,6 +549,13 @@ function installAero(settings) {
         if (name === 'aero-opaque-menus' && !opaqueMenus) continue;
         if (!largerText && (name.endsWith('-heading-font') || name === 'aero-interface-size'))
           continue;
+        const group = ['aero-settings-headers-mini-writing', 'aero-plan-limits-glass',
+          'aero-settings-usage-resets-toggles', 'aero-full-reset-clear'].includes(name)
+          ? 'aero-settings-pages' : name;
+        if (conditional.has(group)) {
+          sections.set(group, (sections.get(group) ?? '') + text);
+          continue;
+        }
         if (name.startsWith('adopted-')) {
           const sheet = new CSSStyleSheet();
           sheet.replaceSync(text);
@@ -539,10 +564,11 @@ function installAero(settings) {
           viewer = text;
         } else rules.push(text);
       }
-      for (const [name, text] of [['base', rules.join('\n')], ['aero-image-lightbox', viewer]]) {
+      for (const [name, text] of [['base', rules.join('\n')], ...sections, ['aero-image-lightbox', viewer]]) {
         const style = document.createElement('style');
         style.setAttribute('data-codex-aero-section', name);
-        if (name === 'aero-image-lightbox') style.media = 'not all';
+        if (name === 'aero-image-lightbox' || conditional.has(name)) style.media = 'not all';
+        if (conditional.has(name)) options.surfaces.set(style, conditional.get(name));
         style.textContent = text;
         document.head.append(style);
         styles.push(style);
@@ -610,6 +636,17 @@ function localPaintOnly(record) {
     );
   }
   const el = record.type === 'characterData' ? record.target.parentElement : record.target;
+  // The live activity row swaps decorative icons and outgoing labels while
+  // a turn runs. Its button and any embedded controls remain observable.
+  if (record.type === 'childList') {
+    if (el.matches?.('[data-activity-text-slot]') && labelTextOnly(record)) return true;
+    if (el.matches?.('[data-activity-icon-slot]')) {
+      const unsafe = ':not(span,svg,g,path,circle,rect,line,polyline,polygon,ellipse,use),' +
+        '[role],[tabindex],[contenteditable],[popover],[data-menu-overlay-surface]';
+      return [...record.addedNodes, ...record.removedNodes].every(node =>
+        node.nodeType === Node.ELEMENT_NODE && !node.matches(unsafe) && !node.querySelector(unsafe));
+    }
+  }
   if (
     !el?.closest?.(transcriptInView) ||
     el.closest('button,[role="menu"],[role="dialog"],[contenteditable],aside,[role="alert"]')
@@ -623,8 +660,20 @@ function localPaintOnly(record) {
     (node.nodeType === Node.ELEMENT_NODE &&
       node.attributes.length === 0 && !node.childElementCount &&
       node.matches('span,em,strong,b,i,s,del,mark,br') &&
-      el.closest('[data-message-id] :is(.markdown,[data-markdown-content])'));
+      el.closest('[data-live-response-surface],:is([data-message-id],[data-turn-transcript],' +
+        '[data-turn-key]) :is(.markdown,[data-markdown-content],[data-markdown-text-style])'));
   return Array.from(record.addedNodes).every(plain) && Array.from(record.removedNodes).every(plain);
+}
+// Rewrapping the chat and the sidebar swaps text spans in these labels.
+// They cannot introduce a blur surface or scroll host. Keep font and other
+// observers active, and handle nested content and interactive nodes normally.
+function labelTextOnly(record) {
+  return record.type === 'childList' &&
+    record.target.matches?.('[data-activity-text-slot],[data-marquee-text]') &&
+    [...record.addedNodes, ...record.removedNodes].every(node =>
+      node.nodeType === Node.TEXT_NODE ||
+      (node.localName === 'span' && !node.childElementCount &&
+        !node.matches('[role],[tabindex],[contenteditable],[data-menu-overlay-surface]')));
 }
 function toolbarOnly(record) {
   const target = record.target;
@@ -815,7 +864,7 @@ function installMarkers(doc) {
 }
 
 // Own the SVG overlap filters and transcript masks for one renderer.
-function installOverlapBlur(onPopupMove, opaqueMenus = false) {
+function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks = false) {
   const solidMenu = opaqueMenus && opaqueMenuSelector();
   const jumpSelector = jumpControl;
   const emptyMenu =
@@ -834,9 +883,11 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   document.head.append(glassStyle);
   const canPin =
     typeof ScrollTimeline === 'function' && CSS.supports('height', 'attr(data-aero-range px,0px)');
+  const pixelRange = 'rangeEnd' in Animation.prototype && CSS.supports('animation-range-end', '1px');
   function unpin(scroll) {
     const state = pinned.get(scroll);
     if (!state) return;
+    endExpansion(state);
     const top = scroll.scrollTop;
     pinned.delete(scroll);
     state.extent.remove();
@@ -844,6 +895,12 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     state.layer.removeAttribute('data-aero-glass-layer');
     scroll.removeAttribute('data-aero-range');
     if (scroll.isConnected && state.layer.isConnected) scroll.scrollTop = top;
+  }
+  // The requested sidebar state changes first. The page state follows when
+  // the animated panel reaches its destination.
+  function expanding(scroll) {
+    return scroll.closest('[data-app-shell-frame][data-app-shell-sidebar-open="true"]' +
+      '[data-app-shell-page-sidebar="false"]');
   }
   function resizePin(scroll, state) {
     const { layer, timeline, effects } = state;
@@ -873,7 +930,12 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       }
     const span = Math.max(0, Math.round(height - layer.clientHeight));
     const oldTop = scroll.scrollTop;
-    const atEnd = state.limit > 0 && oldTop >= state.limit - 1;
+    // On expansion the app can subtract the height gained by wrapping text
+    // before the pinned scroll range has grown. Recognize that exact offset
+    // only if the previous layout was at the end and the viewport narrowed.
+    const compensated = state.atEnd && span > state.span && expanding(scroll) &&
+      Math.abs(state.limit - oldTop - (span - state.span)) <= 1;
+    const atEnd = state.limit > 0 && (oldTop >= state.limit - 1 || compensated);
     if (scroll.getAttribute('data-aero-range') !== String(span))
       scroll.setAttribute('data-aero-range', span);
     const fullHeight = String(layer.clientHeight + span);
@@ -883,10 +945,22 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     const limit = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
     const previous = state.limit;
     state.limit = limit;
-    const frames = [
-      { transform: 'translate3d(0,0px,0)' },
-      { transform: 'translate3d(0,' + -limit + 'px,0)' },
-    ];
+    state.span = span;
+    state.atEnd = limit > 0 && (atEnd || oldTop >= limit - 1);
+    if (state.motion) {
+      if (atEnd && limit !== previous) scroll.scrollTop = limit;
+      positionExpansion(scroll, state);
+      return;
+    }
+    // Match each pixel of scroll with one pixel of translation. An absolute
+    // timeline range can extend past the current end, so wrapping text need
+    // not rebuild every animation on every frame of a sidebar resize.
+    const range = pixelRange
+      ? (state.range >= limit ? state.range : Math.max(layer.clientHeight, limit * 2))
+      : limit;
+    const changed = state.range !== range;
+    state.range = range;
+    let frames;
     for (const child of flow) {
       const anim = effects.get(child);
       if (!limit) {
@@ -896,7 +970,13 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         }
         continue;
       }
-      if (!anim || anim.playState === 'idle') {
+      const starting = !anim || anim.playState === 'idle';
+      if (!starting && !changed) continue;
+      frames ??= [
+        { transform: 'translate3d(0,0px,0)' },
+        { transform: 'translate3d(0,' + -range + 'px,0)' },
+      ];
+      if (starting) {
         // Blink rejects additive transform keyframes on the compositor. On a
         // plain transcript, let the scroll timeline own transform. The app's
         // independent translate still applies. Keep additive behavior for a
@@ -914,11 +994,15 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
           child,
           child.animate(frames, {
             timeline,
+            rangeEnd: pixelRange ? range + 'px' : 'normal',
             composite: occupied ? 'add' : 'replace',
             fill: 'both',
           }),
         );
-      } else if (limit !== previous) anim.effect.setKeyframes(frames);
+      } else {
+        if (pixelRange) anim.rangeEnd = range + 'px';
+        anim.effect.setKeyframes(frames);
+      }
     }
     if (atEnd && limit !== previous) scroll.scrollTop = limit;
   }
@@ -1472,6 +1556,61 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     if (header && ![...filtered.values()].some((state) => state.header === header))
       header.removeAttribute('data-aero-direct-header-blur');
   }
+  // A live transform animation and an SVG filter can each make Blink paint
+  // offscreen turns during reflow. While the sidebar opens, keep the scroll
+  // range intact and cut out the stationary glass using the toolbar path.
+  function positionExpansion(scroll, state) {
+    const offset = String(-scroll.scrollTop);
+    for (const child of state.motion.children)
+      if (child.getAttribute('data-aero-resize-y') !== offset)
+        child.setAttribute('data-aero-resize-y', offset);
+  }
+  function endExpansion(state) {
+    if (!state.motion) return;
+    const { layer, motion } = state;
+    layer.removeAttribute('data-aero-resizing');
+    for (const child of motion.children) child.removeAttribute('data-aero-resize-y');
+    if (layer.style.clipPath === motion.path && layer.style.getPropertyPriority('clip-path') === 'important')
+      layer.style.setProperty('clip-path', motion.clip, motion.priority);
+    if (layer.style.filter === 'none' && layer.style.getPropertyPriority('filter') === 'important')
+      layer.style.setProperty('filter', motion.filter, 'important');
+    state.motion = null;
+  }
+  function clipExpansion(scroll, state, glass) {
+    if (!performanceTweaks || !canCut || !state || !expanding(scroll) || glass.shield) return;
+    const { layer, effects } = state;
+    if (!state.motion && (!effects.size || glass.value || layer.style.filter !== glass.applied ||
+        layer.style.getPropertyPriority('filter') !== 'important' ||
+        getComputedStyle(layer).clipPath !== 'none' ||
+        [...effects.values()].some(anim => anim.effect.composite !== 'replace'))) return;
+    if (state.motion && (layer.style.clipPath !== state.motion.path ||
+        layer.style.getPropertyPriority('clip-path') !== 'important' || layer.style.filter !== 'none'))
+      return;
+    const boxes = [];
+    if (glass.header) boxes.push({ box: glass.header.getBoundingClientRect(), radius: 0 });
+    for (const panel of glass.panels) {
+      if (!panel.hasAttribute('data-aero-stationary-glass')) return;
+      if (panel.matches(jumpSelector) && (panel.getAttribute('aria-hidden') === 'true' ||
+          panel.classList.contains('opacity-0'))) continue;
+      const box = panel.getBoundingClientRect();
+      if (boxes.some(other => overlaps(box, other.box))) return;
+      boxes.push({ box, radius: (parseFloat(getComputedStyle(panel).borderTopLeftRadius) || 0) *
+        (panel.currentCSSZoom || 1) });
+    }
+    const path = menuPath(layer, layer.getBoundingClientRect(), boxes);
+    if (!state.motion) {
+      state.motion = { children: [...effects.keys()], filter: glass.applied,
+        clip: layer.style.clipPath, priority: layer.style.getPropertyPriority('clip-path') };
+      for (const anim of effects.values()) anim.cancel();
+      effects.clear();
+      positionExpansion(scroll, state);
+      layer.setAttribute('data-aero-resizing', '');
+      layer.style.setProperty('filter', 'none', 'important');
+    }
+    layer.style.setProperty('clip-path', path, 'important');
+    state.motion.path = layer.style.clipPath;
+    return state.motion.path.startsWith('path(');
+  }
   function syncHeader(state, layer, header) {
     if (state.header !== header) {
       clearShield(state);
@@ -2017,6 +2156,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     refreshPanels(changed);
   }
   function refreshPanels(changed) {
+    for (const state of pinned.values()) if (state.motion) return schedule();
     if (!changed.size) return;
     if (frameBlur?.panels.some((panel) => changed.has(panel)))
       positionZone(frameBlur, frameBlur.frame, frameBlur.panels);
@@ -2090,6 +2230,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   let resizeTimer = 0;
   function update() {
     clearTimeout(resizeTimer);
+    for (const state of pinned.values()) endExpansion(state);
     scrollMasks.clear();
     viewLayers.clear();
     queued = 0;
@@ -2598,6 +2739,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     if (!queued) queued = requestAnimationFrame(update);
   }
   function onScroll(e) {
+    const pinState = pinned.get(e.target);
+    if (pinState?.motion) positionExpansion(e.target, pinState);
     const page = pageLayers.get(e.target);
     if (page) {
       const { header, layer } = page;
@@ -2630,20 +2773,31 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       return;
     }
     for (const [scroll, state] of pinned) resizePin(scroll, state);
-    // Sidebar motion resizes both fixed viewports and pinned transcripts.
-    // Reposition their glass before paint, then rediscover once at rest.
     if (viewLayers.size === 1) {
       const [scroll, layer] = viewLayers.entries().next().value;
       const glass = filtered.get(layer);
       const width = scroll.clientWidth;
       const previous = viewportWidths.get(scroll);
       viewportWidths.set(scroll, width);
-      if (
-        previous && width && previous !== width && !queued && glass && scroll.clientHeight &&
-        (pinned.has(scroll) || fixedHosts.has(scroll)) && filtered.size === 1 && !scrollMasks.size &&
-        !styledMenus.size && !clippedMenus.size && !popupTargets.size
-      ) {
-        applyFilter(layer, glass.panels, glass.header);
+      const stationary = glass && scroll.clientHeight && filtered.size === 1 && !scrollMasks.size &&
+        !styledMenus.size && !clippedMenus.size && !popupTargets.size;
+      // Streaming can grow the pinned content without moving the glass.
+      // resizePin already updated its range. Keep mixed resize batches and
+      // any pending structural updates on the normal path.
+      if (stationary && previous === width && width && pinned.get(scroll)?.layer === layer &&
+          entries.every(({ target }) => target.parentElement === layer)) return;
+      // Sidebar motion resizes both fixed viewports and pinned transcripts.
+      // Reposition their glass before paint, then rediscover once at rest.
+      if (stationary && previous && width && previous !== width && !queued &&
+          (pinned.has(scroll) || fixedHosts.has(scroll))) {
+        const pinState = pinned.get(scroll);
+        if (!clipExpansion(scroll, pinState, glass)) {
+          if (pinState?.motion) {
+            endExpansion(pinState);
+            resizePin(scroll, pinState);
+          }
+          applyFilter(layer, glass.panels, glass.header);
+        }
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(schedule, 80);
         return;
@@ -2653,6 +2807,13 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     schedule();
   });
   const changes = new SurfaceObserver((records) => {
+    if (records.every(r => r.attributeName === 'data-app-shell-page-sidebar' ||
+        r.attributeName === 'data-app-shell-sidebar-open')) {
+      for (const [scroll, state] of pinned)
+        if (state.motion && !expanding(scroll)) schedule();
+      return;
+    }
+    if (records.every(labelTextOnly)) return;
     if (records.every(toolbarOnly)) {
       queueBar();
       return;
@@ -2661,6 +2822,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     schedule();
   }, true);
   const watchedAttributes = [
+    'data-app-shell-page-sidebar',
+    'data-app-shell-sidebar-open',
     'data-codex-composer-request-navigation',
     'data-question-for-user',
     'hidden',
@@ -2776,13 +2939,43 @@ function installTransparencyPreset(root, [preset, chrome, chat]) {
   };
 }
 
-function installSurfaceMarkers() {
+function installSurfaceMarkers(surfaces) {
   const root = document.documentElement;
   const overlay = 'data-menu-overlay-surface';
   const sidebar = '.app-shell-left-panel';
   const owned = new Map();
   const marked = new Map();
+  // A [class*=...] ancestor paired with a wildcard or another class attribute
+  // makes Chromium reconsider the entire subtree on unrelated class changes.
+  // Track just the component roots, including class changes on recycled nodes.
+  const components = new Map([
+    ['data-aero-greeting', '[class*="GreetingRegion-"]'],
+    ['data-aero-clearance', '[class*="clearance-"]'],
+    ['data-aero-transcript-backdrop', '[class*="transcriptBackdrop-"]'],
+  ]);
+  const componentSelector = [...components.values()].join(',');
+  const branches = new Set([root]);
+  const changed = new Set();
   let frame = 0;
+
+  function syncComponents() {
+    for (const branch of branches) {
+      if (!branch.isConnected || hasQueuedAncestor(branch, branches)) continue;
+      changed.add(branch);
+      for (const node of branch.querySelectorAll(componentSelector)) changed.add(node);
+    }
+    branches.clear();
+    for (const [name, selector] of components) {
+      const next = new Set(marked.get(name));
+      for (const node of next)
+        if (!node.isConnected || !node.matches(selector)) next.delete(node);
+      for (const node of changed) {
+        if (node.isConnected && node.matches(selector)) next.add(node);
+      }
+      mark(name, next);
+    }
+    changed.clear();
+  }
 
   function register(name, elements, markExisting = false) {
     const previous = owned.get(name) ?? new Map();
@@ -2807,7 +3000,8 @@ function installSurfaceMarkers() {
     for (const element of marked.get(name) ?? []) {
       if (!elements.has(element)) element.removeAttribute(name);
     }
-    for (const element of elements) element.setAttribute(name, '');
+    for (const element of elements)
+      if (!element.hasAttribute(name)) element.setAttribute(name, '');
     marked.set(name, elements);
   }
 
@@ -2817,7 +3011,12 @@ function installSurfaceMarkers() {
 
   function update() {
     frame = 0;
+    syncComponents();
     const glass = !root.classList.contains('electron-opaque');
+    for (const [sheet, selector] of surfaces) {
+      const media = document.querySelector(selector) ? 'all' : 'not all';
+      if (sheet.media !== media) sheet.media = media;
+    }
     const openGlass = (element) => glass && element.dataset.state === 'open';
     register(
       'data-aero-space-blur-registered',
@@ -2888,7 +3087,12 @@ function installSurfaceMarkers() {
     );
   }
 
-  const observer = new SurfaceObserver(() => {
+  const observer = new SurfaceObserver((records) => {
+    for (const record of records) {
+      if (record.attributeName === 'class') changed.add(record.target);
+      for (const node of record.addedNodes)
+        if (node.nodeType === Node.ELEMENT_NODE) branches.add(node);
+    }
     if (!frame) frame = requestAnimationFrame(update);
   });
   function stop() {
@@ -2912,6 +3116,7 @@ function installSurfaceMarkers() {
         'class',
         'data-aero-space-notifications',
         'data-aero-create-space',
+        'data-settings-panel', 'data-orbit-profile-trigger', 'data-control-group', 'aria-label', 'role',
       ],
     });
     update();
@@ -3744,10 +3949,6 @@ function installConversationHeader(dotHeader) {
     ' header[data-app-shell-titlebar])';
   const paneProperties = [
     '--aero-header-top',
-    '--aero-header-left',
-    '--aero-header-right',
-    '--aero-header-height',
-    '--aero-header-corner',
     '--aero-header-radii',
   ];
   let state;
@@ -3811,6 +4012,10 @@ function installConversationHeader(dotHeader) {
     }
   }
 
+  function fitsToolbar(r, bounds) {
+    return r.height >= 24 && r.height <= 96 && r.width >= bounds.width * 0.45 &&
+      Math.abs(r.top - bounds.top) < 30 && r.right > bounds.left && r.left < bounds.right;
+  }
   function update() {
     pending = 0;
     const frame = [...document.querySelectorAll(frameSelector)].find(
@@ -3844,16 +4049,8 @@ function installConversationHeader(dotHeader) {
       return;
     }
     const bounds = pane.getBoundingClientRect();
-    const toolbar = [...frame.querySelectorAll(toolbarSelector)].find((element) => {
-      const r = element.getBoundingClientRect();
-      return (
-        r.height >= 24 &&
-        r.height <= 96 &&
-        r.width >= bounds.width * 0.45 &&
-        Math.abs(r.top - bounds.top) < 30 &&
-        r.right > bounds.left && r.left < bounds.right
-      );
-    }) ?? catalog;
+    const toolbar = [...frame.querySelectorAll(toolbarSelector)].find((element) =>
+      fitsToolbar(element.getBoundingClientRect(), bounds)) ?? catalog;
     // The rail and the chat share a backing when the sidebar is collapsed.
     // Their left edges also travel independently during a sidebar transition.
     const workspace = pane.closest('[data-app-shell-workspace]') ?? frame;
@@ -3934,6 +4131,12 @@ function installConversationHeader(dotHeader) {
       }
     }
 
+    state.chat = !!transcript && !space && !dot;
+    layoutHeader(bounds, bar, surface, top, dot, space, zoom);
+  }
+
+  function layoutHeader(bounds, bar, surface, top, dot, space, zoom) {
+    const { pane, backing, viewport, portrait, transcript } = state;
     const corner = Math.abs(surface.left - bounds.left) < 4
       ? getComputedStyle(backing).borderTopLeftRadius : '0px';
     const native = getComputedStyle(pane);
@@ -3945,9 +4148,11 @@ function installConversationHeader(dotHeader) {
     const bodyRight = dotBounds?.width
       ? bounds.right - dotBounds.right - (parseFloat(native.borderRightWidth) || 0)
       : 0;
-    set(pane, '--aero-header-left', bodyLeft - pane.clientLeft + 'px');
-    set(pane, '--aero-header-right', bodyRight + 'px');
-    set(pane, '--aero-header-corner', corner);
+    // The pane gains a border when the sidebar opens. Keep its compensation
+    // on the header so the transcript never inherits the changing offset.
+    set(state.layer, '--aero-header-left', bodyLeft - pane.clientLeft + 'px');
+    set(state.layer, '--aero-header-right', bodyRight + 'px');
+    set(state.layer, '--aero-header-corner', corner);
     set(
       pane,
       '--aero-header-radii',
@@ -3966,7 +4171,7 @@ function installConversationHeader(dotHeader) {
     const bottom = portrait
       ? bounds.top + Math.max(bar.height, portrait.offsetHeight + 12)
       : bar.bottom;
-    if (!space) set(pane, '--aero-header-height', Math.max(0, bottom - top) + 'px');
+    if (!space) set(state.layer, '--aero-header-height', Math.max(0, bottom - top) + 'px');
     if (portrait)
       set(portrait, '--aero-portrait-y', bounds.top + (bottom - bounds.top) / 2 + 'px');
     if (viewport) {
@@ -4029,7 +4234,7 @@ function installConversationHeader(dotHeader) {
     if (spaceHeader) {
       const headerBottom = spaceHeader.getBoundingClientRect().bottom;
       // Use the full rounded surface, including the reserved scrollbar gutter.
-      set(pane, '--aero-header-height', Math.max(0, headerBottom - top) / zoom + 'px');
+      set(state.layer, '--aero-header-height', Math.max(0, headerBottom - top) / zoom + 'px');
       set(backing, '--aero-page-band', Math.max(0, headerBottom - surface.top) /
         (backing.currentCSSZoom || 1) + 'px');
     } else {
@@ -4106,7 +4311,9 @@ function installConversationHeader(dotHeader) {
     }
   }
 
+  let discover = false;
   function schedule() {
+    discover = true;
     if (!pending) pending = requestAnimationFrame(update);
   }
 
@@ -4119,9 +4326,29 @@ function installConversationHeader(dotHeader) {
     schedule();
   }
 
-  const sizes = new ResizeObserver(schedule);
+  // A sidebar resize moves the existing chat, toolbar and backing together.
+  // Reuse their references for geometry only. Structural changes and window
+  // resizes still select the visible pane and toolbar from scratch.
+  const sizes = new ResizeObserver(() => {
+    if (pending) return;
+    if (!state?.chat) return schedule();
+    discover = false;
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      if (discover || !state?.chat) return update();
+      const { pane, toolbar, backing, viewport, transcript } = state;
+      const bounds = pane.getBoundingClientRect();
+      const bar = toolbar.getBoundingClientRect();
+      const surface = backing.getBoundingClientRect();
+      if (!bounds.height || !surface.height || !viewport.clientHeight || !transcript.isConnected ||
+          !fitsToolbar(bar, bounds) || document.documentElement.hasAttribute('data-aero-settings-view'))
+        return update();
+      const top = Math.max(bounds.top - 12, Math.min(bounds.top, surface.top));
+      layoutHeader(bounds, bar, surface, top, null, null, 1);
+    });
+  });
   const changes = new SurfaceObserver((records) => {
-    if (!records.every(inMessageContent)) schedule();
+    if (!records.every((record) => inMessageContent(record) || labelTextOnly(record))) schedule();
   });
   changes.observe(document.body, { childList: true, subtree: true });
   window.addEventListener('resize', schedule);
@@ -4371,9 +4598,11 @@ function installScrollbars(autoHide = true, larger = true) {
     if (batch.length) apply(batch);
   }
   const observer = new SurfaceObserver((records) => {
-    for (const record of records)
+    for (const record of records) {
+      if (labelTextOnly(record)) continue;
       for (const node of record.addedNodes)
         if (node instanceof HTMLElement) roots.add(node);
+    }
     if (roots.size && !scanFrame) scanFrame = requestAnimationFrame(scan);
     for (const element of states.keys()) if (!element.isConnected) clear(element);
   }, true);
@@ -4504,12 +4733,12 @@ function startControllers(root, active, settings, options, startup) {
   const { disableTooltips, openAISans, autoHide, largerBars, opaqueMenus, dotHeader } = options;
   active.push(installTransparencyPreset(root, settings));
   active.push(installMarkers(document));
-  active.push(installSurfaceMarkers());
+  active.push(installSurfaceMarkers(options.surfaces));
   active.push(installConversationHeader(dotHeader));
   active.push(installStartupReveal(startup));
   const submenus = opaqueMenus ? null : installSubmenuOverlap();
   if (submenus) active.push(submenus);
-  active.push(installOverlapBlur(submenus?.schedule, opaqueMenus));
+  active.push(installOverlapBlur(submenus?.schedule, opaqueMenus, settings[10] === true));
   if (disableTooltips) active.push(installNativeTooltipSuppression());
   active.push(installPanelFades());
   active.push(installModalArtwork());
@@ -4573,6 +4802,15 @@ function viewportStyles() {
     .thread-scroll-container > [data-aero-glass-layer] > * {
       flex: 0 0 auto !important;
       will-change: transform;
+    }
+    /* Keep the clipped viewport on a separate layer without promoting
+       the entire moving transcript. The actual opacity stays unchanged. */
+    .thread-scroll-container > [data-aero-glass-layer][data-aero-resizing] {
+      will-change: opacity;
+    }
+    .thread-scroll-container > [data-aero-glass-layer] > [data-aero-resize-y] {
+      will-change: auto;
+      transform: translateY(attr(data-aero-resize-y px, 0px)) !important;
     }
 
     [data-aero-glass-layer]:not(#aero-viewport),
@@ -5683,10 +5921,11 @@ function styleSections() {
       ${desktop} :is(h1.font-openai-sans,
         [data-settings-panel] h1, [data-app-shell-main-surface] h1, [data-app-shell-main-surface] :is(h2,
         [role="heading"]):is(.heading-lg, .heading-xl, .text-heading-lg, .text-heading-xl),
-        [class*="GreetingRegion-"] :is(h1, h2, [role="heading"]), [role="dialog"] :is(.heading-dialog,
+        [data-aero-greeting] :is(h1, h2, [role="heading"]), [role="dialog"] :is(.heading-dialog,
         h1.heading-lg, h2.heading-lg)):not(:is([data-markdown-text-style], [data-markdown-content],
         [data-message-author-role], ${transcriptContent}, [data-document-preview-frame],
-        [data-page-preview-content], [data-file-viewer-content], [data-code-block], [contenteditable]) *) {
+        [data-page-preview-content], [data-file-viewer-content], [data-code-block], [contenteditable])
+        :where(h1, h2, [role="heading"], .heading-dialog)) {
         font-weight: 700 !important;
       }
     `],
@@ -5761,7 +6000,7 @@ function styleSections() {
 
     ['aero-showcase-glass', String.raw`
       ${glass}
-        [data-app-shell-main-surface] [class~="group/showcase"] [class*="showcaseEmptyState-"],
+        [data-app-shell-main-surface] .group\/showcase [class*="showcaseEmptyState-"],
         ${glass}
         [data-app-shell-main-surface] [data-aero-profile-toolbar] {
         background: transparent !important;
@@ -5948,7 +6187,7 @@ function styleSections() {
 
     ['aero-home-heading-font', String.raw`
       ${desktop} [data-app-shell-main-surface]
-        [class*="GreetingRegion-"] :is(h1, h2, [role="heading"],
+        [data-aero-greeting] :is(h1, h2, [role="heading"],
         [class*="heading-"]):not([data-markdown-text-style] *) {
         font-weight: 700 !important;
       }
@@ -5965,7 +6204,7 @@ function styleSections() {
         [data-app-shell-main-surface] :is([data-thread-footer-background], [data-thread-scroll-footer])
         :is([class*="fade-"], [class*="surface-"], [class*="combined-"]),
         ${glass}
-        [data-app-shell-main-surface] :is([class*="clearance-"], [data-thread-footer-background],
+        [data-app-shell-main-surface] :is([data-aero-clearance], [data-thread-footer-background],
         [data-thread-scroll-footer]) > [class*="fade-"] {
         background-color: transparent !important;
         background-image: none !important;
@@ -6347,8 +6586,8 @@ function styleSections() {
       ${glass}
         [data-app-shell-main-surface] :is( [data-thread-footer-background],
         [data-thread-footer-background] > *, .conversation-footer, .conversation-footer .composer-wrap,
-        .conversation-footer [class*="transcriptBackdrop-"], .conversation-footer
-        [class*="transcriptBackdrop-"] > * ) {
+        .conversation-footer [data-aero-transcript-backdrop], .conversation-footer
+        [data-aero-transcript-backdrop] > * ) {
         background-color: transparent !important;
         background-image: none !important;
         border-bottom-color: transparent !important;
@@ -6405,7 +6644,7 @@ function styleSections() {
 
       ${glass}
         [data-app-shell-main-surface] [data-activity-open]
-        ${dotSelector} [class*="transcriptBackdrop-"] >
+        ${dotSelector} [data-aero-transcript-backdrop] >
         [class*="combined-"][class*="background-"] {
         background-image: none !important;
       }
@@ -6559,6 +6798,9 @@ function styleSections() {
         .thread-scroll-container[data-aero-conversation-viewport]) {
         display: flow-root;
       }
+    `],
+
+    ['aero-dot-controls', String.raw`
       /* Dot uses viewer controls inside the title bar. In the compact layout
         the call button sits beside the group. Keep the native hover layer. */
       ${glass} :is([data-app-shell-titlebar], [data-app-shell-main-titlebar],
@@ -6590,11 +6832,20 @@ function styleSections() {
         }
       }
 
+    `],
+
+    ['aero-conversation-glass', String.raw`
       /* The header paint is independent of the window controls and
         the portrait. */
       :root {
         --aero-header-tint: calc(var(--aero-chat-tint, 0%) *
             0.4);
+      }
+
+      /* The pane clip alone consumes these changing radii. */
+      @property --aero-header-radii {
+        syntax: "*";
+        inherits: false;
       }
 
       [data-aero-conversation-pane] {

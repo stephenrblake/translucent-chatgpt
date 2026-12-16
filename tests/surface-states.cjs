@@ -25,6 +25,10 @@ async function check(page, dark, scale, opaque) {
     </style><div data-app-shell-frame>
     <main data-app-shell-main-surface>
       <div data-settings-panel>
+        <section><div>Plan</div><div><div id="plan" class="rounded-2xl ring-inset bg-surface">
+          <progress max="100"></progress></div></div></section>
+        <section><div data-settings-search-entry="usage-limit-resets"></div>
+          <div id="resets" class="bg-surface" role="tabpanel">Resets</div></section>
         <button id="theme" class="${preview}" aria-haspopup="menu" aria-controls="choices">
           <span style="background:tomato">Preview</span></button>
         <div class="sticky bg-surface after:from-surface" id="heading">Appearance</div>
@@ -62,6 +66,8 @@ async function check(page, dark, scale, opaque) {
     assert.ok(Math.abs(a-fraction)<0.01, selector+' '+theme+' expected '+fraction+' got '+a);
   }
   await settle();
+  await tint('#plan',.5);
+  await tint('#resets',0);
   await tint('#theme',.35);
   await tint('#theme span',1);
   await tint('#heading',0);
@@ -112,6 +118,28 @@ async function check(page, dark, scale, opaque) {
   await settle();
   await tint('.codex-dialog input',.25);
   assert.ok(await page.locator('.codex-dialog button').isDisabled());
+  const activeSheets = () => page.evaluate(() =>
+    [...document.querySelectorAll('style[data-codex-aero-section][media="all"]')]
+      .map(el => el.dataset.codexAeroSection).sort());
+  assert.deepEqual(await activeSheets(), ['aero-active-preview-backing','aero-settings-pages']);
+  await page.evaluate(() => {
+    document.querySelector('[data-settings-panel]').removeAttribute('data-settings-panel');
+    document.querySelector('[data-app-shell-tab-panel-controller]').remove();
+    document.body.insertAdjacentHTML('beforeend', `
+      <header data-app-shell-titlebar><div data-control-group style="box-shadow:0 0 4px red">
+        <button data-orbit-profile-trigger>Profile</button></div></header>
+      <div id="guide" role="dialog" class="bg-coachmark pointer-events-auto">Guide</div>`);
+  });
+  await settle();
+  assert.deepEqual(await activeSheets(), ['aero-dot-controls','aero-guide-callout-glass']);
+  await tint('#guide',.2);
+  assert.equal(await page.locator('[data-control-group]').evaluate(e => getComputedStyle(e).boxShadow),'none');
+  await page.evaluate(() => {
+    document.querySelector('#guide').remove();
+    document.querySelector('[data-orbit-profile-trigger]').removeAttribute('data-orbit-profile-trigger');
+  });
+  await settle();
+  assert.deepEqual(await activeSheets(), []);
   await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
   await tint('#theme',1);
   await tint('#directory',1);
