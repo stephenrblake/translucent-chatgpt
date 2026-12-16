@@ -1608,7 +1608,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     // Menus and questions should show the desktop, without any legible
     // text or blue messages from the app below them. Cut them out last.
     const shields = panels.filter(
-      (p) => p.matches(questionSelector) || p.hasAttribute('data-aero-toolbar-shield'),
+      (p) => p.matches(questionSelector) || p.hasAttribute('data-aero-toolbar-shield') ||
+        sidebarShields.has(p),
     );
     if (shields.length) {
       panels = panels.filter((p) => !shields.includes(p));
@@ -1778,6 +1779,56 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   const contextMenu =
     '[role="menu"][data-radix-menu-content]:not([data-state="closed"],' +
     '[data-radix-menubar-content],.bg-codex-application-menu)';
+  // Hovering a project opens a separate native popover or Radix dialog.
+  // Neither surface is linked to the project's actions button.
+  const projectCard =
+    '[class~="[--native-hover-card-width:21rem]"],' +
+    '[role="dialog"][aria-label].overflow-visible:has(> .overflow-y-auto' +
+    '[class~="max-h-[inherit]"][class~="rounded-[inherit]"])';
+  function projectToggle(event) {
+    if (event.target.matches?.(projectCard)) schedule();
+  }
+  // Right-click menus have no button relationship. Associate only
+  // the next new menu with that gesture.
+  const projectRow = '[data-sidebar-project-mode],[data-sidebar-project-drop-zone="project-row"]';
+  const sidebarTrigger = '.app-shell-left-panel,' + projectRow +
+    ',[aria-label="Project actions"],[aria-label^="Project actions for "]';
+  let sidebarShields = new Set();
+  let pendingSidebar = 0;
+  function sidebarGesture(event) {
+    const target = event.type === 'contextmenu'
+      ? event.target
+      : event.target.closest?.('[aria-haspopup="menu"]');
+    pendingSidebar = target?.closest?.(sidebarTrigger) ? performance.now() + 1000 : 0;
+  }
+  function identifySidebarShields(menus) {
+    const next = new Set();
+    for (const menu of menus) {
+      if (menu.matches(projectCard)) {
+        next.add(menu);
+        continue;
+      }
+      if (!menu.matches('[role="menu"],[data-aero-sidebar-overflow]') ||
+          menu.matches('[data-radix-menubar-content],.bg-codex-application-menu')) continue;
+      const label = document.getElementById(menu.getAttribute('aria-labelledby') || '');
+      const fromSidebar = label?.closest(sidebarTrigger) || menu.hasAttribute('data-aero-sidebar-overflow');
+      const control = !fromSidebar && menu.id
+        ? document.querySelector('[aria-controls~="' + CSS.escape(menu.id) + '"]') : null;
+      if (fromSidebar || control?.closest(sidebarTrigger) ||
+          (!control && !label && (sidebarShields.has(menu) ||
+            (!styledMenus.has(menu) && performance.now() < pendingSidebar)))) {
+        next.add(menu);
+        pendingSidebar = 0;
+      }
+    }
+    for (const menu of next) {
+      for (const item of menu.querySelectorAll('[role="menuitem"][aria-controls]')) {
+        const child = document.getElementById(item.getAttribute('aria-controls'));
+        if (menus.has(child) && child.matches('[role="menu"]')) next.add(child);
+      }
+    }
+    sidebarShields = next;
+  }
   const popupTargets = new Set();
   const popupPositions = new window.MutationObserver(() => {
     if (!popupTargets.size) return;
@@ -1822,7 +1873,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   }
   // A popover can move without scrolling the conversation or resizing its
   // contents. Keep its current layer boundaries for the opening animation.
-  const summarySelector = '[data-slot="popover-content"] [class~="group/summary-panel"]';
+  const movingPanel = projectCard + ',' + '[data-slot="popover-content"] [class~="group/summary-panel"]';
   let summaries = new Map(),
     summaryFrame = 0,
     summaryUntil = 0;
@@ -2174,7 +2225,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         ...document.querySelectorAll(
           '[role="menu"], [data-menu-overlay-surface],' +
             ' .unified-search-dialog[role="dialog"] [cmdk-root][role="presentation"],' +
-            summarySelector + ',' +
+            movingPanel + ',' +
             ' [data-radix-popper-content-wrapper] > ' +
             '[data-interactive]:has([data-document-preview-frame]),' +
             ' .codex-dialog:is([role="dialog"],[role="alertdialog"]):not(.command-menu-dialog,' +
@@ -2187,7 +2238,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         if (solidMenu && menu.matches(solidMenu)) return false;
         if (menu.matches(dialogSelector) && !isGlassDialog(menu)) return false;
         if (menu.matches(contextMenu)) popups.add(menu);
-        const summary = menu.matches(summarySelector);
+        const summary = menu.matches(movingPanel);
         if (summary && menu.closest('[data-state="closed"],[hidden],[inert]')) return false;
         const r = menu.getBoundingClientRect(),
           s = getComputedStyle(menu);
@@ -2207,6 +2258,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         );
       }),
     );
+    identifySidebarShields(menus);
+    for (const menu of sidebarShields) popups.add(menu);
     followPopups(popups);
     const popupSurfaces = popups.size
       ? [...editors, ...document.querySelectorAll('[data-aero-conversation-header]')]
@@ -2254,7 +2307,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       menu.toggleAttribute('data-aero-glass-dialog', isGlassDialog(menu));
       visible.add(menu);
       const box = menu.getBoundingClientRect();
-      const summary = menu.matches(summarySelector) ? { key: summaryKey(box), bounds: [] } : null;
+      const summary = menu.matches(movingPanel) ? { key: summaryKey(box), bounds: [] } : null;
       if (summary) nextSummaries.set(menu, summary);
       const picker = pickers.has(menu);
       const composers = layers.filter(
@@ -2528,6 +2581,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     'aria-expanded',
     'data-state',
     'data-menu-overlay-surface',
+    'data-aero-sidebar-overflow',
     'data-model-picker-view',
     'data-has-composer-surface',
     'data-composer-surface-variant',
@@ -2539,6 +2593,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     attributeFilter: watchedAttributes,
   });
   function finishLayout(event) {
+    if (sidebarShields.has(event.target)) return schedule();
     if (event.target.closest?.(jumpSelector)) return;
     if (
       event.target instanceof Element &&
@@ -2550,6 +2605,9 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     )
       schedule();
   }
+  document.addEventListener('toggle', projectToggle, true);
+  document.addEventListener('contextmenu', sidebarGesture, true);
+  document.addEventListener('pointerdown', sidebarGesture, true);
   document.addEventListener('transitionend', finishLayout, true);
   document.addEventListener('animationend', finishLayout, true);
   document.addEventListener('scroll', onScroll, true);
@@ -2563,6 +2621,9 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     popupTargets.clear();
     sizes.disconnect();
     changes.disconnect();
+    document.removeEventListener('toggle', projectToggle, true);
+    document.removeEventListener('contextmenu', sidebarGesture, true);
+    document.removeEventListener('pointerdown', sidebarGesture, true);
     document.removeEventListener('transitionend', finishLayout, true);
     document.removeEventListener('animationend', finishLayout, true);
     document.removeEventListener('scroll', onScroll, true);
@@ -2704,6 +2765,7 @@ function installSurfaceMarkers() {
             element.className.includes('slide-from-left-') && element.dataset.state === 'open',
         ),
       ),
+      true, // Keep the app's overlay marker and still honor opaque menus.
     );
 
     register(
@@ -5270,12 +5332,6 @@ function styleSections() {
         .app-shell-left-panel :is(button, a, [role="button"]):is(:active, [data-state="open"],
         [aria-expanded="true"], :focus:not(:focus-visible)):not(:focus-visible) {
         outline: none !important;
-      }
-
-      ${glass}
-        [data-aero-sidebar-overflow][data-aero-glass-menu][role][data-state="open"] {
-        background: color-mix(in srgb,var(--color-surface,Canvas) 20%,transparent) !important;
-        backdrop-filter: none !important;
       }
     `],
 
