@@ -1075,7 +1075,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
           extent,
           timeline: new ScrollTimeline({ source: scroll, axis: 'block' }),
           effects: new Map(),
-          width: scroll.clientWidth,
           limit: null,
         };
         pinned.set(scroll, state);
@@ -2607,25 +2606,27 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     if (context) refreshMask(context);
     schedule();
   }
+  const viewportWidths = new WeakMap();
   const sizes = new ResizeObserver((entries) => {
     if (summaries.size && entries.every(({ target }) => summaries.has(target))) {
       trackMotion();
       return;
     }
-    for (const [scroll, state] of pinned) {
-      resizePin(scroll, state);
-      // A sidebar transition changes line wrapping and both glass regions.
-      // Update those before paint. Rediscover surfaces once the width settles.
-      const glass = filtered.get(state.layer);
+    for (const [scroll, state] of pinned) resizePin(scroll, state);
+    // Sidebar motion resizes both fixed viewports and pinned transcripts.
+    // Reposition their glass before paint, then rediscover once at rest.
+    if (viewLayers.size === 1) {
+      const [scroll, layer] = viewLayers.entries().next().value;
+      const glass = filtered.get(layer);
       const width = scroll.clientWidth;
-      const resized = width && state.width !== width;
-      state.width = width;
+      const previous = viewportWidths.get(scroll);
+      viewportWidths.set(scroll, width);
       if (
-        resized && !queued && glass && scroll.clientHeight &&
-        pinned.size === 1 && filtered.size === 1 && !scrollMasks.size &&
+        previous && width && previous !== width && !queued && glass && scroll.clientHeight &&
+        (pinned.has(scroll) || fixedHosts.has(scroll)) && filtered.size === 1 && !scrollMasks.size &&
         !styledMenus.size && !clippedMenus.size && !popupTargets.size
       ) {
-        applyFilter(state.layer, glass.panels, glass.header);
+        applyFilter(layer, glass.panels, glass.header);
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(schedule, 80);
         return;
