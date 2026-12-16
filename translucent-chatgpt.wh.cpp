@@ -42,7 +42,7 @@ Many of these settings are unrelated to transparency but are designed to complem
 - **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
 - **Auto-hide scrollbars** (on) shows the thumb while scrolling or hovering over the scrollbar.
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
-- **Increase interface text size** (off) enlarges the wordmark, conversation titles, mode buttons and menu labels, and emphasizes headings. Message text keeps its original size.
+- **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
 - **Use opaque context menus** (off) makes right-click, three-dot and toolbar menus solid, including submenus.
 - **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
@@ -97,7 +97,7 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
   $description: Add 4 pixels to the width or height. Turn both scrollbar options off to use the app’s scrollbars.
 - LargerInterfaceText: false
   $name: Increase interface text size
-  $description: Enlarge the wordmark, titles, mode buttons and menu labels, and emphasize headings. Message text keeps its original size.
+  $description: Enlarge the wordmark, titles and menu labels, and emphasize headings. Message text keeps its original size.
 - OpaqueContextMenus: false
   $name: Use opaque context menus
   $description: Use solid backgrounds for right-click, three-dot and toolbar menus, submenus, project hover cards and model selection.
@@ -1005,7 +1005,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     if (home?.querySelector('[data-composer-utility-rail]')) return home;
     return body.closest(quickSelector) ?? body.closest(surfaceSelector) ?? body;
   }
-  function addToolbarLabels(menu, box, visible, addRegion, modeButton) {
+  function addToolbarLabels(menu, box, visible, addRegion) {
     const parts =
       '.conversation-header-control,.text-conversation-title,[data-app-shell-page-header]';
     const candidates = document.querySelectorAll(parts);
@@ -1015,7 +1015,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         !el.clientHeight ||
         el.contains(menu) ||
         menu.contains(el) ||
-        (modeButton && el.contains(modeButton)) ||
         covered.some((parent) => parent.contains(el))
       )
         continue;
@@ -2357,19 +2356,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     const popupSurfaces = popups.size
       ? [...editors, ...document.querySelectorAll('[data-aero-conversation-header]')]
       : [];
-    const activeModeButton = document.querySelector('[data-aero-mode-switch] button[aria-pressed="true"]');
-    const modeHeader = activeModeButton?.closest('header[data-app-shell-titlebar]');
-    let fixedModeHeader;
-    for (
-      let element = modeHeader ? activeModeButton : null;
-      element && element !== modeHeader;
-      element = element.parentElement
-    ) {
-      if (getComputedStyle(element).position === 'fixed') {
-        fixedModeHeader = modeHeader;
-        break;
-      }
-    }
     const toolbarMenuSelector =
       '[data-radix-menubar-content][aria-labelledby^="application-menu-trigger-"]';
     let plainComposerBodies;
@@ -2434,10 +2420,9 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       );
       if (frameBlur?.panels.includes(menu)) continue;
       if (menu.hasAttribute('data-aero-toolbar-shield'))
-        addToolbarLabels(menu, box, visible, addRegion, activeModeButton);
-      if (toolbarMenu || fixedModeHeader) {
-        const target = toolbarMenu ? document : fixedModeHeader;
-        for (const trigger of target.querySelectorAll('[id^="application-menu-trigger-"]')) {
+        addToolbarLabels(menu, box, visible, addRegion);
+      if (toolbarMenu) {
+        for (const trigger of document.querySelectorAll('[id^="application-menu-trigger-"]')) {
           if (trigger.contains(menu) || !trigger.getClientRects().length) continue;
           const label = document.createRange();
           label.selectNodeContents(trigger);
@@ -2492,8 +2477,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
         }
       }
       for (const base of layers) {
-        // A titlebar filter would rebase the mode selector's fixed row.
-        if (base === fixedModeHeader) continue;
         // The app can draw the title, controls and divider in a separate portal.
         if (composite && (!base.matches('header[data-app-shell-titlebar]') || composite.contains(base)))
           continue;
@@ -3134,142 +3117,6 @@ function installSubmenuOverlap() {
     throw error;
   }
   return { stop, schedule };
-}
-
-function installModeTrack() {
-  // Both are specific to the mode variant. Ignore generic segmented controls.
-  const selector =
-    '.bg-background-mode-toggle-track,button[aria-pressed].bg-background-mode-toggle-selected';
-  const id = 'aero-mode-track-under-selection';
-  const ns = 'http://www.w3.org/2000/svg';
-  const node = (name, attrs, parent) => {
-    const e = document.createElementNS(ns, name);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-    parent.append(e);
-    return e;
-  };
-  const svg = node('svg', { width: 0, height: 0, 'aria-hidden': 'true' }, document.body);
-  svg.style.cssText = 'position:absolute;pointer-events:none';
-  const filter = node(
-    'filter',
-    {
-      id,
-      filterUnits: 'objectBoundingBox',
-      primitiveUnits: 'userSpaceOnUse',
-      x: '-30%',
-      y: '-70%',
-      width: '160%',
-      height: '240%',
-      'color-interpolation-filters': 'sRGB',
-    },
-    svg,
-  );
-  node('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: 5, result: 'soft' }, filter);
-  const mask = node('feImage', { preserveAspectRatio: 'none', result: 'selected' }, filter);
-  node(
-    'feComposite',
-    { in: 'SourceGraphic', in2: 'selected', operator: 'out', result: 'outside' },
-    filter,
-  );
-  node('feComposite', { in: 'soft', in2: 'selected', operator: 'in', result: 'inside' }, filter);
-  node('feComposite', { in: 'inside', in2: 'outside', operator: 'over' }, filter);
-  let frame = 0;
-  let until = 0;
-  let previous = '';
-  let marked = null;
-  let observed = null;
-  const update = () => {
-    frame = 0;
-    const slider = [...document.querySelectorAll(selector)]
-      .map((anchor) => anchor.parentElement)
-      .find((e) => e?.clientHeight && e.clientWidth && e.querySelector(':scope > button[aria-pressed]'));
-    const track = slider?.querySelector(':scope > .bg-background-mode-toggle-track');
-    const indicator = slider?.querySelector(':scope > ' + modeIndicator);
-    if (slider !== observed) {
-      observer.disconnect();
-      observed?.removeAttribute('data-aero-mode-switch');
-      observed = slider;
-      if (slider) {
-        slider.setAttribute('data-aero-mode-switch', '');
-        observer.observe(slider);
-      }
-    }
-    if (track && indicator) {
-      const a = track.getBoundingClientRect(),
-        b = indicator.getBoundingClientRect();
-      const ratio = track.offsetWidth / a.width || 1;
-      const x = (b.left - a.left) * ratio,
-        y = (b.top - a.top) * ratio,
-        w = b.width * ratio,
-        h = b.height * ratio;
-      const box = [x, y, w, h].map((n) => Math.round(n * 10) / 10);
-      const signature = box.join(',');
-      if (signature !== previous && w && h) {
-        previous = signature;
-        for (const [i, k] of ['x', 'y', 'width', 'height'].entries()) mask.setAttribute(k, box[i]);
-        mask.setAttribute(
-          'href',
-          'data:image/svg+xml,' +
-            encodeURIComponent(
-              '<svg xmlns="http://www.w3.org/2000/svg" width="' +
-                box[2] +
-                '" height="' +
-                box[3] +
-                '"><rect width="100%" height="100%" rx="' +
-                box[3] / 2 +
-                '" fill="white"/></svg>',
-            ),
-        );
-      }
-      if (track !== marked) {
-        marked?.removeAttribute('data-aero-mode-track-blur');
-        track.setAttribute('data-aero-mode-track-blur', '');
-        marked = track;
-      }
-    } else if (marked) {
-      marked.removeAttribute('data-aero-mode-track-blur');
-      marked = null;
-    }
-    if (slider && performance.now() < until) frame = requestAnimationFrame(update);
-  };
-  const schedule = () => {
-    until = performance.now() + 400;
-    if (!frame) frame = requestAnimationFrame(update);
-  };
-  const observer = new ResizeObserver(schedule);
-  const changes = new SurfaceObserver((records) => {
-    if (
-      records.some(
-        (r) =>
-          r.target.closest?.(selector + ',[data-aero-mode-switch]') ||
-          [...r.addedNodes, ...r.removedNodes].some(
-            (n) => n.matches?.(selector) || n.querySelector?.(selector),
-          ),
-      )
-    )
-      schedule();
-  });
-  changes.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ['data-state', 'aria-selected', 'aria-pressed', 'class'],
-  });
-  function stop() {
-    cancelAnimationFrame(frame);
-    observer.disconnect();
-    changes.disconnect();
-    observed?.removeAttribute('data-aero-mode-switch');
-    marked?.removeAttribute('data-aero-mode-track-blur');
-    svg.remove();
-  }
-  try {
-    update();
-  } catch (error) {
-    stop();
-    throw error;
-  }
-  return { stop };
 }
 
 function installProfilePeekProxy() {
@@ -4660,7 +4507,6 @@ function startControllers(root, active, settings, options, startup) {
   active.push(installSurfaceMarkers());
   active.push(installConversationHeader(dotHeader));
   active.push(installStartupReveal(startup));
-  active.push(installModeTrack());
   const submenus = opaqueMenus ? null : installSubmenuOverlap();
   if (submenus) active.push(submenus);
   active.push(installOverlapBlur(submenus?.schedule, opaqueMenus));
@@ -4743,10 +4589,6 @@ function viewportStyles() {
   `;
 }
 
-// In the animated Chat/Work switch the hidden span after the track is the pill.
-// Older versions used a separate indicator class. The button-only layout has neither.
-const modeIndicator =
-  ':is(.bg-background-mode-toggle-track + span[aria-hidden="true"], [class*="indicator-"])';
 const pendingComposer =
   ':is([class~="group/pending-composer"],[class*="PendingHomeComposer-"])';
 // Shared by DOM discovery and the generated styles. Do not require translated
@@ -5295,12 +5137,6 @@ function styleSections() {
 
     ['aero-readability-preview', String.raw`
       ${glass}
-        .bg-background-mode-toggle-track {
-        background-color: color-mix(in srgb,var(--color-background-mode-toggle-track,
-            var(--color-surface,Canvas)) 40%,transparent) !important;
-      }
-
-      ${glass}
         .unified-search-dialog[role="dialog"] [cmdk-root][role="presentation"][data-aero-glass-menu] {
         background-color: color-mix(in srgb,var(--color-surface,Canvas) 50%,transparent) !important;
       }
@@ -5327,12 +5163,6 @@ function styleSections() {
         :is([data-document-preview-frame], [data-page-preview-content], [data-markdown-preview-content]) {
         background-color: var(--color-surface,Canvas) !important;
       }
-
-      ${glass}
-        [data-aero-mode-switch] > ${modeIndicator} {
-        background-color: color-mix(in srgb,var(--color-surface,Canvas) 8%,transparent) !important;
-        backdrop-filter: blur(10px) !important;
-      }
     `],
 
     ['aero-shared-border-ramp', String.raw`
@@ -5347,11 +5177,6 @@ function styleSections() {
 
       :root[data-windhawk-untinted-aero] body {
         ${tintedBorders}
-      }
-
-      :root[data-windhawk-untinted-aero] [data-aero-mode-switch] > ${modeIndicator}:not(#aero-pill-priority) {
-        border-color: rgb(from var(--color-border-mode-toggle-selected) r g b /
-            calc(var(--aero-border-ramp) * 0.25)) !important;
       }
 
       :root[data-windhawk-untinted-aero] :is(.app-shell-left-panel,[data-app-navigation-rail]) {
@@ -5379,20 +5204,6 @@ function styleSections() {
           [data-chatgpt-project-picker]):not(#aero-composer-edge) [data-composer-body] {
           box-shadow: none !important;
         }
-      }
-    `],
-
-    ['aero-outer-track-border', String.raw`
-      [data-aero-mode-switch] > .bg-background-mode-toggle-track {
-        --aero-track-border-alpha: clamp(0%, calc((var(--aero-chat-tint, 0%) - 70%) / 0.3),100%);
-        border: 1px solid rgb(from color-mix(in srgb,currentColor 42%,var(--color-surface,Canvas)) r
-            g b / var(--aero-track-border-alpha)) !important;
-      }
-    `],
-
-    ['aero-mode-slider-track-blur', String.raw`
-      :root[data-windhawk-untinted-aero]:not(.electron-opaque) [data-aero-mode-track-blur] {
-        filter: url("#aero-mode-track-under-selection") !important;
       }
     `],
 
@@ -6367,12 +6178,6 @@ function styleSections() {
     `],
 
     ['aero-interface-size', String.raw`
-      ${glass}
-        [data-aero-mode-switch] > button {
-        font-size: 14px !important;
-        font-weight: 700 !important;
-      }
-
       :root {
         --aero-window-title-size: 18px;
       }
