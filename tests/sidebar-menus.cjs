@@ -77,6 +77,31 @@ async function check(page, opaque) {
     for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
   });
   await settle();
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', `
+      <diffs-container id="review" class="composer-diff-simple-line"></diffs-container>
+      <div data-radix-popper-content-wrapper><div id="pop" data-side="bottom"
+        role="dialog" data-state="open"><div role="button">
+        <div class="bg-surface-elevated-secondary" style="background:white">File</div>
+        <div data-testid="diff-preview-scroll"><diffs-container class="composer-diff-simple-line"></diffs-container></div>
+      </div></div></div>`);
+    for (const host of document.querySelectorAll('.composer-diff-simple-line'))
+      host.attachShadow({mode:'open'}).innerHTML = `
+        <style>:host { display:block; --diffs-bg:white; background:var(--diffs-bg) }
+          div { background:var(--color-surface) }</style><div>line</div>`;
+  });
+  await settle();
+  await checkTint(page.locator('#pop'), 0.45);
+  await checkTint(page.locator('#pop .bg-surface-elevated-secondary'), 0);
+  await checkTint(page.locator('#pop .composer-diff-simple-line div'), 0);
+  await checkTint(page.locator('#pop diffs-container'), 0);
+  await checkTint(page.locator('#review'), 1);
+  await checkTint(page.locator('#review div'), 1);
+  assert.equal(await page.locator('#pop[data-aero-local-blur]').count(), 1);
+  await checkPixels(page, false);
+  await page.locator('#pop').evaluate(el => el.parentElement.remove());
+  await settle();
+  assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
   for (const [view, role] of [['simple', 'menu'], ['advanced', 'menu'], ['simple', 'group']]) {
     await page.evaluate(({ view, role }) => {
       document.body.insertAdjacentHTML('beforeend',

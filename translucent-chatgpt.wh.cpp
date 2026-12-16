@@ -1442,6 +1442,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     retractMenus();
   }
   const filtered = new Map();
+  const pageLayers = new Map();
   let nextId = 0;
   const styledMenus = new Set();
   let shareOverlay = null;
@@ -1773,7 +1774,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       if (!p.isConnected || p.contains(frame) || p.closest('[data-native-menu-surface]')) return false;
       if (!frame.contains(p) || p.matches(':popover-open')) return true;
       // The project card paints the rounded surface inside a top-layer anchor.
-      const host = p.matches(projectCard) && p.closest(':popover-open');
+      const host = (p.matches(projectCard) || p.matches(diffPreview)) && p.closest(':popover-open');
       return host && frame.contains(host);
     };
     const useBar = frame && toolbar.every(eligible);
@@ -1873,7 +1874,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   function identifySidebarShields(menus) {
     const next = new Set();
     for (const menu of menus) {
-      if (menu.matches(projectCard)) {
+      if (menu.matches(projectCard) || menu.matches(diffPreview)) {
         next.add(menu);
         continue;
       }
@@ -1942,7 +1943,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
   }
   // A popover can move without scrolling the conversation or resizing its
   // contents. Keep its current layer boundaries for the opening animation.
-  const movingPanel = projectCard + ',' + '[data-slot="popover-content"] [class~="group/summary-panel"]';
+  const movingPanel = projectCard + ',' + diffPreview +
+    ',[data-slot="popover-content"] [class~="group/summary-panel"]';
   let summaries = new Map(),
     summaryFrame = 0,
     summaryUntil = 0;
@@ -2110,10 +2112,14 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
       visible.add(header);
       headersByLayer.set(layer, header);
     }
+    pageLayers.clear();
     for (const header of document.querySelectorAll('[data-aero-space-sticky-header]')) {
       const scroller = header.closest('[data-aero-space-header-scroll]');
       if (!scroller) continue;
       const pane = header.closest('[data-aero-space-shared-header]');
+      const results = header.nextElementSibling;
+      if (pane && results && !results.nextElementSibling && header.hasAttribute('data-sticky'))
+        pageLayers.set(scroller, { header, layer: results });
       const glass = pane?.querySelector(':scope > [data-aero-conversation-header]') ?? header;
       const band = glass.getBoundingClientRect();
       const viewport = scroller.getBoundingClientRect();
@@ -2609,6 +2615,15 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     if (!queued) queued = requestAnimationFrame(update);
   }
   function onScroll(e) {
+    const page = pageLayers.get(e.target);
+    if (page) {
+      const { header, layer } = page;
+      const state = filtered.get(layer);
+      const overlaps = layer.getBoundingClientRect().top < header.getBoundingClientRect().bottom;
+      if (overlaps !== Boolean(state?.header)) schedule();
+      else if (overlaps) syncHeader(state, layer, state.header);
+      return;
+    }
     if (
       !(e.target instanceof Element) ||
       !e.target.matches(messageViewports + ',[data-aero-space-header-scroll]')
@@ -2672,6 +2687,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     'data-state',
     'data-menu-overlay-surface',
     'data-aero-sidebar-overflow',
+    'data-aero-space-sticky-header',
     'data-model-picker-view',
     'data-has-composer-surface',
     'data-composer-surface-variant',
@@ -2711,6 +2727,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false) {
     popupPositions.disconnect();
     jumpVisibility.disconnect();
     popupTargets.clear();
+    pageLayers.clear();
     sizes.disconnect();
     changes.disconnect();
     document.removeEventListener('toggle', projectToggle, true);
@@ -3889,7 +3906,7 @@ function installConversationHeader(dotHeader) {
   let state;
   let spaceHeadings = [];
   let spaceScrollers = new Set();
-  let spaceClip;
+  const spaceClips = new Set();
   let pending = 0;
 
   function set(element, name, value) {
@@ -3905,20 +3922,22 @@ function installConversationHeader(dotHeader) {
     }
   }
 
-  function clearSpaceClip() {
-    spaceClip?.removeAttribute('data-aero-space-outer-clip');
-    spaceClip?.style.removeProperty('--aero-space-outer-clip-extension');
-    spaceClip = undefined;
+  function clearSpaceClip(element) {
+    element.removeAttribute('data-aero-space-outer-clip');
+    element.style.removeProperty('--aero-space-outer-clip-extension');
+    spaceClips.delete(element);
   }
 
   function clear() {
-    clearSpaceClip();
+    for (const element of spaceClips) clearSpaceClip(element);
     for (const heading of spaceHeadings) heading.removeAttribute('data-aero-space-sticky-header');
     for (const scroller of spaceScrollers) clearSpaceScroller(scroller);
     spaceHeadings = [];
     spaceScrollers = new Set();
     if (!state) return;
-    const { pane, layer, viewport, host, portrait, transcript } = state;
+    const { pane, layer, viewport, host, portrait, transcript, backing } = state;
+    backing.removeAttribute('data-aero-page-band');
+    backing.style.removeProperty('--aero-page-band');
     state = undefined;
     sizes.disconnect();
     layer.remove();
@@ -3967,7 +3986,9 @@ function installConversationHeader(dotHeader) {
     const viewport =
       dot?.querySelector('.conversation-viewport > .messages-scroll') ??
       pane.querySelector('.thread-scroll-container');
-    const space = pane.matches(spaceSelector) ? pane : pane.querySelector(spaceSelector);
+    const catalog = pane.querySelector(catalogHeader);
+    const space = catalog?.closest(catalogScroller) ??
+      (pane.matches(spaceSelector) ? pane : pane.querySelector(spaceSelector));
     const transcript = dot
       ? null
       : viewport?.querySelector(':scope > * > ' + transcriptContent);
@@ -3985,7 +4006,7 @@ function installConversationHeader(dotHeader) {
         Math.abs(r.top - bounds.top) < 30 &&
         r.right > bounds.left && r.left < bounds.right
       );
-    });
+    }) ?? catalog;
     // The rail and the chat share a backing when the sidebar is collapsed.
     // Their left edges also travel independently during a sidebar transition.
     const workspace = pane.closest('[data-app-shell-workspace]') ?? frame;
@@ -4008,7 +4029,8 @@ function installConversationHeader(dotHeader) {
     }
     const bar = toolbar.getBoundingClientRect();
     const surface = backing.getBoundingClientRect();
-    const top = Math.max(bounds.top - 12, Math.min(bounds.top, surface.top));
+    const zoom = space ? pane.currentCSSZoom || 1 : 1;
+    const top = Math.max(bounds.top - 12 * zoom, Math.min(bounds.top, surface.top));
     if (
       state?.pane !== pane ||
       state.viewport !== viewport ||
@@ -4068,7 +4090,7 @@ function installConversationHeader(dotHeader) {
     const corner = Math.abs(surface.left - bounds.left) < 4
       ? getComputedStyle(backing).borderTopLeftRadius : '0px';
     const native = getComputedStyle(pane);
-    set(pane, '--aero-header-top', top - bounds.top + 'px');
+    set(pane, '--aero-header-top', (top - bounds.top) / zoom + 'px');
     const dotBody =
       dot?.querySelector(':scope > .thread-pane, :scope > .workspace > .thread-pane') ?? dot;
     const dotBounds = dotBody?.getBoundingClientRect();
@@ -4097,7 +4119,7 @@ function installConversationHeader(dotHeader) {
     const bottom = portrait
       ? bounds.top + Math.max(bar.height, portrait.offsetHeight + 12)
       : bar.bottom;
-    set(pane, '--aero-header-height', Math.max(0, bottom - top) + 'px');
+    if (!space) set(pane, '--aero-header-height', Math.max(0, bottom - top) + 'px');
     if (portrait)
       set(portrait, '--aero-portrait-y', bounds.top + (bottom - bounds.top) / 2 + 'px');
     if (viewport) {
@@ -4142,12 +4164,16 @@ function installConversationHeader(dotHeader) {
       (heading) => !candidates.some((other) => other !== heading && other.contains(heading)),
     );
     for (const heading of spaceHeadings) {
-      if (!nextHeadings.includes(heading))
+      if (!nextHeadings.includes(heading)) {
+        sizes.unobserve(heading);
         heading.removeAttribute('data-aero-space-sticky-header');
+      }
     }
     for (const heading of nextHeadings) {
-      if (!heading.hasAttribute('data-aero-space-sticky-header'))
+      if (!heading.hasAttribute('data-aero-space-sticky-header')) {
+        sizes.observe(heading);
         heading.setAttribute('data-aero-space-sticky-header', '');
+      }
     }
     spaceHeadings = nextHeadings;
     const spaceHeader =
@@ -4155,8 +4181,14 @@ function installConversationHeader(dotHeader) {
     pane.toggleAttribute('data-aero-space-shared-header', Boolean(spaceHeader));
     if (spaceHeader) {
       const headerBottom = spaceHeader.getBoundingClientRect().bottom;
-      set(pane, '--aero-header-height', Math.max(0, headerBottom - top) + 'px');
+      // Use the full rounded surface, including the reserved scrollbar gutter.
+      set(pane, '--aero-header-height', Math.max(0, headerBottom - top) / zoom + 'px');
+      set(backing, '--aero-page-band', Math.max(0, headerBottom - surface.top) /
+        (backing.currentCSSZoom || 1) + 'px');
+    } else {
+      backing.style.removeProperty('--aero-page-band');
     }
+    backing.toggleAttribute('data-aero-page-band', Boolean(spaceHeader));
     const nextScrollers = new Map();
     for (const heading of nextHeadings) {
       for (
@@ -4182,7 +4214,8 @@ function installConversationHeader(dotHeader) {
       if (!scroller.hasAttribute('data-aero-space-header-scroll'))
         scroller.setAttribute('data-aero-space-header-scroll', '');
       const previous = parseFloat(scroller.style.getPropertyValue('--aero-space-extension')) || 0;
-      const gap = scroller.getBoundingClientRect().top + previous - top;
+      const scale = scroller.currentCSSZoom || 1;
+      const gap = (scroller.getBoundingClientRect().top - top) / scale + previous;
       const extension = gap > 0 && gap <= 24 ? gap : 0;
       if (extension && !scroller.hasAttribute('data-aero-space-scroll-extension')) {
         const style = getComputedStyle(scroller);
@@ -4194,36 +4227,35 @@ function installConversationHeader(dotHeader) {
       set(
         scroller,
         '--aero-space-scrollbar-start',
-        Math.max(0, overlap + extension - previous) + 'px',
+        Math.max(0, overlap / scale + extension - previous) + 'px',
       );
     }
     spaceScrollers = new Set(nextScrollers.keys());
-    let nextClip;
-    let clipExtension = 0;
+    // Each nested overflow clip can cut off the top of the blurred results.
+    const nextClips = new Map();
     if (spaceHeader) {
       for (
         let ancestor = spaceHeader.parentElement;
-        ancestor && frame.contains(ancestor);
+        ancestor && ancestor !== pane && pane.contains(ancestor);
         ancestor = ancestor.parentElement
       ) {
-        const extension = ancestor.getBoundingClientRect().top - top;
+        const extension = (ancestor.getBoundingClientRect().top - top) / (ancestor.currentCSSZoom || 1);
         if (extension <= 0 || extension > 24) continue;
         if (
-          ancestor !== spaceClip &&
+          !spaceClips.has(ancestor) &&
           !/^(hidden|clip)$/.test(getComputedStyle(ancestor).overflowY)
         )
           continue;
-        nextClip = ancestor;
-        clipExtension = extension;
-        break;
+        nextClips.set(ancestor, extension);
       }
     }
-    if (spaceClip !== nextClip) clearSpaceClip();
-    if (nextClip) {
-      spaceClip = nextClip;
-      set(spaceClip, '--aero-space-outer-clip-extension', clipExtension + 'px');
-      if (!spaceClip.hasAttribute('data-aero-space-outer-clip'))
-        spaceClip.setAttribute('data-aero-space-outer-clip', '');
+    for (const element of spaceClips) if (!nextClips.has(element)) clearSpaceClip(element);
+    for (const [element, extension] of nextClips) {
+      set(element, '--aero-space-outer-clip-extension', extension + 'px');
+      if (!spaceClips.has(element)) {
+        spaceClips.add(element);
+        element.setAttribute('data-aero-space-outer-clip', '');
+      }
     }
   }
 
@@ -4232,7 +4264,12 @@ function installConversationHeader(dotHeader) {
   }
 
   function onSpaceScroll(event) {
-    if (spaceScrollers.has(event.target)) schedule();
+    if (!spaceScrollers.has(event.target)) return;
+    // Once pinned, the blur mask moves but the gutter and tint stay put.
+    if (spaceHeadings.length === 1 && state &&
+        Math.abs(spaceHeadings[0].getBoundingClientRect().bottom -
+          state.layer.getBoundingClientRect().bottom) < 0.5) return;
+    schedule();
   }
 
   const sizes = new ResizeObserver(schedule);
@@ -4368,7 +4405,7 @@ function installScrollbars(autoHide = true, larger = true) {
 
   // Discover likely scroll hosts. Unfamiliar layouts retain native bars until
   // the first real scroll. Pointer contact also detects known hosts on demand.
-  const hosts = '.thread-scroll-container,.messages-scroll';
+  const hosts = '.thread-scroll-container,.messages-scroll,[data-app-shell-inline-page-header]';
   const candidates = hosts + ',pre,textarea,[data-scroll-container],[data-profile-scroll],' +
     '[data-sidebar-navigation-root],[data-aero-space-header-scroll],[role="listbox"],' +
     '[class*="overflow-"],[class*="croll"],[style*="overflow"]';
@@ -4735,6 +4772,10 @@ const settingsHeader = '.sticky.bg-surface[class*="after:from-surface"]';
 const threadViewport = '.thread-scroll-container';
 const dotViewport = '.messaging-root .messages-scroll';
 const messageViewports = threadViewport + ',' + dotViewport;
+const catalogScroller =
+  '[data-app-shell-main-surface] [class~="@container/skills-grid"] [data-app-shell-inline-page-header]';
+const catalogHeader = catalogScroller + ' [data-sticky][data-expand-search]';
+const diffPreview = '[data-radix-popper-content-wrapper] > [data-side]:has([data-testid="diff-preview-scroll"])';
 
 function projectCardSelector() {
   return '[class~="[--native-hover-card-width:21rem]"],' +
@@ -4761,7 +4802,12 @@ function styleSections() {
   const glass = desktop + ':not(.electron-opaque)';
   const planLimits = '[data-settings-panel] section:has(> :nth-child(2) > .rounded-2xl.ring-inset ' +
     ':is(progress[max="100"],[role="progressbar"]))';
+  const spaceFile = '[data-app-shell-tab-panel-controller][role="tabpanel"][data-tab-id^="spaces-file-"]';
+  const previewFallback = 'section.flex.h-full.min-h-0.flex-col.bg-background-artifact-preview:not([aria-label])';
   const settingsShell = ':is([data-settings-panel], main[data-aero-settings-shell])';
+  // Appearance uses outlineSurface for dropdowns with a color or theme preview.
+  // Leave the app's hover and open fills intact.
+  const previewDropdown = 'button.bg-surface.border-default[aria-haspopup="menu"].justify-between';
   const sidebarToggle =
     'button:not(#aero-sidebar-toggle-specificity):is([data-app-shell-sidebar-trigger],' +
     '[aria-controls="app-shell-sidebar"], [aria-label="Hide sidebar"],' +
@@ -5034,9 +5080,31 @@ function styleSections() {
       ${glass}
         [data-app-shell-main-surface] [data-sticky][data-expand-search],
         ${glass}
-        [data-app-shell-main-surface] [data-sticky][data-expand-search]::before {
+        [data-app-shell-main-surface] [data-sticky][data-expand-search]:not([data-aero-space-sticky-header])::before {
         background-color: transparent !important;
         background-image: none !important;
+      }
+
+      ${glass} ${catalogHeader}:not([data-aero-space-sticky-header])::before {
+        background-color: color-mix(in srgb, var(--color-surface, Canvas) var(--aero-header-tint),
+            transparent) !important;
+      }
+
+      ${glass} [data-app-shell-frame] [data-app-shell-surface-backing][data-aero-page-band] {
+        --aero-band-color: color-mix(in srgb, var(--color-surface, Canvas) var(--aero-header-tint), transparent);
+        background-image: linear-gradient(var(--aero-band-color), var(--aero-band-color)) !important;
+        background-position: left top !important;
+        background-size: 100% var(--aero-page-band) !important;
+        background-repeat: no-repeat !important;
+      }
+    `],
+
+    ['aero-space-results', String.raw`
+      /* Sites mounts the same full-height results surface for list, grid
+         and empty states. Leave preview tiles and row feedback intact. */
+      ${glass} [data-space-browse] [data-app-shell-inline-page-header]
+        .bg-surface.min-h-full.w-full.flex-1.flex-col {
+        background-color: transparent !important;
       }
     `],
 
@@ -5488,6 +5556,7 @@ function styleSections() {
     `],
 
     ['aero-settings-glass-controls', String.raw`
+      ${glass} ${settingsShell} ${previewDropdown}:not([data-state="open"], :enabled:not([aria-disabled="true"]):hover),
       ${glass} ${settingsShell}
         :is(aside.bg-surface.border, [role="alert"].bg-surface.border, [role="status"].bg-surface.border,
         button.bg-background-neutral-soft-alpha[aria-haspopup],
@@ -5516,6 +5585,7 @@ function styleSections() {
         --aero-settings-glass-tone: currentColor;
       }
 
+      ${glass} ${settingsShell} ${previewDropdown}:focus-visible,
       ${glass} ${settingsShell}
         :is(aside.bg-surface.border, [role="alert"].bg-surface.border, [role="status"].bg-surface.border,
         button.bg-background-neutral-soft-alpha[aria-haspopup],
@@ -5952,6 +6022,24 @@ function styleSections() {
       ${sidebarHover}::after {
         background: none !important;
         box-shadow: none !important;
+      }
+    `],
+
+    ['aero-diff-preview', String.raw`
+      /* The preview and full review share a shadow-DOM diff renderer.
+         Tint only the hover popover and let its line colors composite over it. */
+      ${glass} ${diffPreview}[data-aero-glass-menu][data-state="open"] {
+        background-color: color-mix(in srgb, var(--color-surface, Canvas) 45%, transparent) !important;
+      }
+
+      ${glass} ${diffPreview} .bg-surface-elevated-secondary:has(+ [data-testid="diff-preview-scroll"]) {
+        background-color: transparent !important;
+      }
+
+      ${glass} ${diffPreview} [data-testid="diff-preview-scroll"] diffs-container {
+        background-color: transparent !important;
+        --diffs-bg: transparent !important;
+        --color-surface: transparent;
       }
     `],
 
@@ -6557,30 +6645,27 @@ function styleSections() {
       }
       /* Clear the Space file preview's initial spinner shell before the file type
         is available. */
-      ${glass}
-        [data-app-shell-tab-panel-controller][role="tabpanel"][data-tab-id^="spaces-file-"]
+      ${glass} ${spaceFile}
         section.relative.flex.h-full.min-h-0.flex-col.bg-surface:not([aria-label]):has(
         [role="status"].overflow-hidden.p-6 > [data-loading-indicator] ),
-        ${glass}
-        [data-app-shell-tab-panel-controller][role="tabpanel"][data-tab-id^="spaces-file-"] >
+        ${glass} ${spaceFile} >
         div.relative.flex.h-full.min-h-0.flex-col.bg-surface:has(
         section.relative.flex.h-full.min-h-0.flex-col.bg-surface:not([aria-label])
         [role="status"].overflow-hidden.p-6 > [data-loading-indicator] ) {
         background-color: transparent !important;
       }
-      /* Keep the PDF placeholder transparent while the document viewer is
-        getting ready. */
-      ${glass}
-        [data-app-shell-tab-panel-controller][role="tabpanel"][data-tab-id^="spaces-file-"][aria-label$=".pdf"
-        i] :is(
-        section.relative.flex.h-full.min-h-0.flex-col.bg-background-artifact-preview:not([aria-label]),
-        section.relative.flex.h-full.min-h-0.flex-col.bg-background-artifact-preview:not([aria-label])
-        div.h-full.min-h-0.bg-background-artifact-preview:has(> [role="status"]) ),
-        ${glass}
-        [data-app-shell-tab-panel-controller][role="tabpanel"][data-tab-id^="spaces-file-"][aria-label$=".pdf"
-        i] > div.relative.flex.h-full.min-h-0.flex-col.bg-surface:has(
-        section.relative.flex.h-full.min-h-0.flex-col.bg-background-artifact-preview:not([aria-label]) ) {
+      /* The PDF error state drops the positioned wrapper. Keep the surround
+         clear through loading and retry without changing the page canvas. */
+      ${glass} ${spaceFile} ${previewFallback},
+      ${glass} ${spaceFile} ${previewFallback}
+        div.h-full.min-h-0.bg-background-artifact-preview:has(> [role="status"]),
+      ${glass} ${spaceFile} > div.relative.flex.h-full.min-h-0.flex-col.bg-surface:has(${previewFallback}) {
         background-color: transparent !important;
+      }
+      /* Sticky column headings in management dialogs cover scrolling rows. */
+      ${glass} [data-aero-glass-dialog] table > thead.sticky.top-0.bg-surface {
+        background-color: color-mix(in srgb, var(--color-surface, Canvas) 80%, transparent) !important;
+        backdrop-filter: blur(10px) !important;
       }
       /* Keep Settings section headings and action footers on the
         panel backdrop. */
@@ -6732,9 +6817,12 @@ function styleSections() {
             transparent) !important;
       }
 
-      [data-aero-space-sticky-header][data-sticky]::before {
+      /* Keep the overlay's bounds for the blur mask without tinting controls. */
+      [data-aero-space-shared-header] [data-aero-space-sticky-header][data-sticky]::before {
         background-color: transparent !important;
-        background-image: none !important;
+      }
+      [data-aero-space-shared-header] > [data-aero-conversation-header] {
+        visibility: hidden;
       }
 
       [data-aero-space-sticky-header]:not([data-aero-direct-header-blur]) {
@@ -6743,6 +6831,10 @@ function styleSections() {
 
       [data-aero-space-shared-header] [data-aero-space-sticky-header][data-sticky] {
         background-color: transparent !important;
+      }
+
+      [data-aero-space-shared-header]:has(> [data-aero-direct-header-blur])
+        [data-aero-space-sticky-header][data-sticky] {
         backdrop-filter: none !important;
       }
 
