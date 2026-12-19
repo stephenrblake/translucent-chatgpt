@@ -916,6 +916,28 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     return scroll.closest('[data-app-shell-frame][data-app-shell-sidebar-open="true"]' +
       '[data-app-shell-page-sidebar="false"]');
   }
+  // Sticky glass prevents native scroll anchoring. Sample one visible
+  // message at rest, relative to its content so timeline motion cancels.
+  function messageOffset(content, message, scroll) {
+    return (message.getBoundingClientRect().top - content.getBoundingClientRect().top) /
+      (scroll.currentCSSZoom || 1);
+  }
+  function rememberReadingPosition({ target: scroll }) {
+    const state = pinned.get(scroll);
+    if (!state) return;
+    state.anchor = null;
+    const top = scroll.scrollTop;
+    if (state.motion || top <= 0 || Math.round(top) >= state.limit) return;
+    const box = scroll.getBoundingClientRect();
+    const message = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 3)
+      ?.closest('[data-message-id],[data-turn-key],[data-turn-transcript]');
+    const content = message?.closest(transcriptContent);
+    if (content?.parentElement !== state.layer) return;
+    state.anchor = {
+      message, content, top, width: scroll.clientWidth,
+      offset: messageOffset(content, message, scroll),
+    };
+  }
   function resizePin(scroll, state) {
     const { layer, timeline, effects } = state;
     if (!scroll.clientHeight || !layer.isConnected) return;
@@ -949,7 +971,21 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     // only if the previous layout was at the end and the viewport narrowed.
     const compensated = state.atEnd && span > state.span && expanding(scroll) &&
       Math.abs(state.limit - oldTop - (span - state.span)) <= 1;
-    const atEnd = state.limit > 0 && (oldTop >= state.limit - 1 || compensated);
+    // scrollTop may be fractional at zoom. A full pixel up is already
+    // reading history, so a growing reply must not pull it back down.
+    const atEnd = state.limit > 0 && (Math.round(oldTop) >= state.limit || compensated);
+    const anchor = state.anchor;
+    let shift = 0;
+    if (anchor) {
+      // Respect user input, app scroll corrections and sidebar reflow.
+      if (atEnd || state.motion || oldTop !== anchor.top || scroll.clientWidth !== anchor.width ||
+          anchor.content.parentElement !== layer || !anchor.content.contains(anchor.message)) {
+        state.anchor = null;
+      } else if (span !== state.span) {
+        shift = messageOffset(anchor.content, anchor.message, scroll) - anchor.offset;
+        if (shift) state.anchor = null;
+      }
+    }
     if (scroll.getAttribute('data-aero-range') !== String(span))
       scroll.setAttribute('data-aero-range', span);
     const fullHeight = String(layer.clientHeight + span);
@@ -960,7 +996,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     const previous = state.limit;
     state.limit = limit;
     state.span = span;
-    state.atEnd = limit > 0 && (atEnd || oldTop >= limit - 1);
+    state.atEnd = limit > 0 && (atEnd || Math.round(oldTop) >= limit);
     if (state.motion) {
       if (atEnd && limit !== previous) scroll.scrollTop = limit;
       positionExpansion(scroll, state);
@@ -1019,6 +1055,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       }
     }
     if (atEnd && limit !== previous) scroll.scrollTop = limit;
+    else if (shift) scroll.scrollTop = oldTop + shift;
   }
   function pin(scroll, layer, visible) {
     if (!canPin || !layer || !scroll.clientHeight || !layer.children.length) return false;
@@ -2192,10 +2229,11 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   }
   function refreshMask({ scroll, transcript }) {
     const viewport = scroll.getBoundingClientRect();
-    const origin = transcript.getBoundingClientRect().top;
-    const top = viewport.top - origin;
-    const edge = viewport.bottom;
-    const bottom = edge - origin;
+    const bounds = transcript.getBoundingClientRect();
+    const origin = bounds.top;
+    const zoom = transcript.currentCSSZoom || 1;
+    const top = (viewport.top - origin) / zoom;
+    const bottom = (viewport.bottom - origin) / zoom;
     if (!transcript.isConnected || bottom - top < 50) {
       if (masks.has(transcript)) restoreMask(transcript);
       return false;
@@ -2204,10 +2242,9 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       .closest('[data-aero-conversation-pane]')
       ?.querySelector(':scope > [data-aero-conversation-header]');
     const band = header?.getBoundingClientRect();
-    const overlaps =
-      band && origin < band.bottom && transcript.getBoundingClientRect().bottom > band.top;
-    const fadeStart = overlaps ? band.top - origin : top;
-    const fadeEnd = Math.min(overlaps ? band.bottom - origin : top + 24, bottom - 40);
+    const overlaps = band && origin < band.bottom && bounds.bottom > band.top;
+    const fadeStart = overlaps ? (band.top - origin) / zoom : top;
+    const fadeEnd = Math.min(overlaps ? (band.bottom - origin) / zoom : top + 24, bottom - 40);
     const mask =
       'linear-gradient(to bottom, transparent ' +
       fadeStart +
@@ -2378,10 +2415,15 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       if (nested) {
         if (!transcript) continue;
         layer = transcript;
-        if (pin(scroll, layer, visible)) {
+        // The app's thread host reads passage bounds immediately after
+        // changing scrollTop. A scroll timeline still reports the previous
+        // frame there. Keep native flow for the whole reading session.
+        const nativeFlow = scroll.hasAttribute('data-mcp-app-scroll-host') &&
+          layer.querySelector(':scope > [data-thread-user-message-navigation-content]');
+        if (!nativeFlow && pin(scroll, layer, visible)) {
           activePins.add(scroll);
         } else {
-          // Compatibility for renderers without scroll timelines.
+          // Also used by renderers without scroll timelines.
           const context = {
             scroll,
             transcript,
@@ -2876,6 +2918,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   document.addEventListener('transitionend', finishLayout, true);
   document.addEventListener('animationend', finishLayout, true);
   document.addEventListener('scroll', onScroll, true);
+  document.addEventListener('scrollend', rememberReadingPosition, true);
   function stop() {
     clearTimeout(resizeTimer);
     cancelAnimationFrame(queued);
@@ -2895,6 +2938,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     document.removeEventListener('transitionend', finishLayout, true);
     document.removeEventListener('animationend', finishLayout, true);
     document.removeEventListener('scroll', onScroll, true);
+    document.removeEventListener('scrollend', rememberReadingPosition, true);
     for (const scroll of pinned.keys()) unpin(scroll);
     syncGlass(new Set(), fixedHosts, 'data-aero-glass-viewport');
     syncGlass(new Set(), frosted, 'data-aero-stationary-glass');

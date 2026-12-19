@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.w
 const js = source.split('R"JS(')[1].split(')JS"')[0];
 const version = source.match(/^\/\/ @version\s+(\S+)/m)[1];
 
-async function check(page, nested) {
+async function layout(page, nested) {
   const editor = `<div data-composer-surface-variant="chat" id="editor"
     ${nested ? 'data-thread-scroll-footer' : ''}><div data-composer-body>Message</div></div>`;
   await page.setContent(`<!doctype html>
@@ -43,6 +43,53 @@ async function check(page, nested) {
         ${nested ? '' : editor}
       </main>
     </div>`);
+}
+
+async function checkNativeScroll(page) {
+  await layout(page, true);
+  await page.evaluate(async ({ js, version }) => {
+    const sc = document.querySelector('.thread-scroll-container');
+    sc.dataset.mcpAppScrollHost = 'true';
+    sc.dataset.threadReading = 'anchored';
+    const content = sc.querySelector('[data-thread-user-message-navigation-content]');
+    content.innerHTML = '<div data-turn-key style="height:100px"><button>Edited 2 files</button></div>'.repeat(300);
+    const row = content.children[51].firstElementChild;
+    const install = new Function('aeroSettings', 'windowSignature', 'location', js);
+    install(['balanced',60,60,true,true,true,true,true,false,true,true], version,
+      { origin: 'app://-', pathname: '/index.html' });
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+    };
+    for (const zoom of [1, 1.25]) {
+      document.querySelector('#root').style.zoom = zoom;
+      await settle();
+      sc.scrollTop = 5000;
+      await settle();
+      const position = () => row.getBoundingClientRect().top / zoom + sc.scrollTop;
+      const start = position();
+      for (const dy of [13, 19, -25, -10]) {
+        // ChatGPT reads the passage in the same task as its scroll correction.
+        sc.scrollTop += dy;
+        if (Math.abs(position() - start) > 1) throw Error('Stale passage position');
+        await settle();
+        if (Math.abs(position() - start) > 1) throw Error('Passage drift after scroll');
+      }
+      const layer = content.parentElement;
+      const mask = layer.style.getPropertyValue('--aero-transcript-mask');
+      const zone = document.querySelector('filter[id^="aero-transcript-blur-"] feImage[result="zone"]');
+      const bottom = parseFloat(mask.split('transparent ').pop());
+      if (!(Math.abs(bottom - sc.scrollTop - sc.clientHeight) < 2) ||
+          Math.abs(Number(zone.getAttribute('y')) - sc.scrollTop) > 1)
+        throw Error('Native scroll lost the glass at zoom ' + zoom);
+    }
+    document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
+    if (content.parentElement.style.getPropertyValue('--aero-transcript-mask') ||
+        sc.querySelector('[data-aero-fallback-mask]')) throw Error('Native mask survived release');
+  }, { js, version });
+}
+
+async function check(page, nested) {
+  await layout(page, nested);
   const samples = await page.evaluate(async ({ js, version, nested }) => {
     const probe = { scans: 0, headers: 0 };
     const install = new Function('aeroSettings', 'windowSignature', 'location', 'probe',
@@ -145,6 +192,12 @@ async function check(page, nested) {
       if (probe.scans) throw Error('Streaming rediscovered surfaces ' + probe.scans + ' times');
       if (motion() !== initial || range() !== initialRange)
         throw Error('Small reply growth replaced the scroll animation or changed its range');
+      // Even the first pixel of upward movement must release bottom follow.
+      sc.scrollTop -= 1;
+      const reading = sc.scrollTop;
+      response.firstChild.insertAdjacentHTML('beforeend', '<br>More text');
+      for (let i = 0; i < 4; i++) await frame();
+      if (sc.scrollTop !== reading) throw Error('Streaming reversed an upward scroll');
       icon.innerHTML = '<span><button>Action</button></span>';
       response.firstChild.append(' more');
       await frame();
@@ -155,6 +208,28 @@ async function check(page, nested) {
       await frame();
       for (const zoom of [1, 1.25]) {
         root.style.zoom = zoom;
+        const earlier = document.createElement('div');
+        earlier.dataset.messageId = 'earlier';
+        earlier.style.height = '100px';
+        message.before(earlier);
+        const settle = async () => { for (let i = 0; i < 6; i++) await frame(); };
+        await settle();
+        sc.scrollTop = 500;
+        await settle();
+        const y = message.getBoundingClientRect().top;
+        for (const height of [230, 100]) {
+          earlier.style.height = height + 'px';
+          await settle();
+          if (Math.abs(message.getBoundingClientRect().top - y) > 1)
+            throw Error('Older message resize displaced the reader at zoom ' + zoom);
+        }
+        // The app can compensate for a size change in the same task.
+        earlier.style.height = '200px';
+        sc.scrollTop += 100;
+        await settle();
+        if (Math.abs(sc.scrollTop - 600) > 1) throw Error('Applied an app correction twice');
+        earlier.remove();
+        await settle();
         for (const height of [6500, 1600]) {
           message.style.height = height + 'px';
           for (let i = 0; i < 3; i++) await frame();
@@ -274,6 +349,7 @@ async function check(page, nested) {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       await check(page, nested);
+      if (nested) await checkNativeScroll(page);
       assert.deepEqual(errors, []);
     }));
     console.log('PASS sidebar collapse and expansion in two pages, sibling and nested composers');
