@@ -35,10 +35,10 @@ function exerciseDocument({ js, version, reverse }) {
     ['custom', '100%', '0%', 100, 0],
     ['custom', '0%', '100%', 0, 100],
   ];
-  for (let k = 0; k < 256; k++) {
-    const mask = reverse ? 255 - k : k;
+  for (let k = 0; k < 512; k++) {
+    const mask = reverse ? 511 - k : k;
     const [preset, chrome, chat, edge = 31, body = 78] = presets[k % presets.length];
-    const flags = Array.from({ length: 8 }, (_, i) => Boolean(mask & (1 << i)));
+    const flags = Array.from({ length: 9 }, (_, i) => Boolean(mask & (1 << i)));
     const settings = [preset, edge, body, ...flags];
     const signature = version + '/' + settings.join('/');
     apply(settings, signature, location);
@@ -79,7 +79,7 @@ async function main() {
       await page.evaluate(exerciseDocument, { js, version, reverse });
       if (errors.length) throw Error(errors[0]);
     }));
-    console.log('PASS two documents, 256 switch combinations each, duplicate saves and release');
+    console.log('PASS two documents, 512 switch combinations each, duplicate saves and release');
   } finally {
     await browser.close();
   }

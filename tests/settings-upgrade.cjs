@@ -9,6 +9,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp'), 'utf8');
 const preset = source.match(/^- Transparency: (\w+)$/m)[1];
 assert.equal(preset, 'balanced');
+assert.match(source, /^- TranslucentNotificationPopups: true$/m);
 const reader = source.slice(source.indexOf('int ReadOpacity('), source.indexOf('bool RunInContext('));
 assert(reader.includes('std::string ReadSettings()'));
 const defaults = ['ChromeOpacity', 'ChatOpacity', 'ChromeTransparency', 'ChatTransparency']
@@ -43,6 +44,10 @@ void check(int chrome, int chat) {
 }
 int main() {
     assert(ReadSettings().starts_with("test/balanced/"));
+    values[L"TranslucentNotificationPopups"] = 1;
+    assert(ReadSettings().ends_with("/true\\n"));
+    values[L"TranslucentNotificationPopups"] = 0;
+    assert(ReadSettings().ends_with("/false\\n"));
     mode = L"custom";
     check(10, 50);
     for (int i = 0; i <= 100; ++i) {

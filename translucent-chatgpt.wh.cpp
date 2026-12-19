@@ -115,6 +115,9 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 - OpaqueContextMenus: false
   $name: Use opaque context menus
   $description: Use solid backgrounds for right-click, three-dot and toolbar menus, submenus, sidebar previews and model selection.
+- TranslucentNotificationPopups: true
+  $name: Use translucent notification popups
+  $description: Blur the content behind brief notifications, tint their backgrounds and hide their borders. Turn off to restore the app’s appearance and dismissal animations.
 - IMessageStyleDot: false
   $name: Use iMessage-style Dot chat
   $description: Place Dot’s avatar and name in a taller header, instead of having them float over the conversation.
@@ -539,6 +542,7 @@ function installAero(settings) {
         largerText: settings[7] !== false,
         opaqueMenus: settings[8] === true,
         dotHeader: settings[9] !== false,
+        translucentToasts: settings[11] !== false,
       };
       const { disableTooltips: hideTips, autoHide, largerBars, largerText, opaqueMenus } = options;
       // Chromium invalidates unrelated descendants on sidebar changes for
@@ -561,6 +565,7 @@ function installAero(settings) {
         if (name === 'aero-tool-tips-disabled' && !hideTips) continue;
         if (name === 'aero-scrollbars' && !autoHide && !largerBars) continue;
         if (name === 'aero-opaque-menus' && !opaqueMenus) continue;
+        if (name === 'aero-notification-popups' && !options.translucentToasts) continue;
         if (!largerText && (name.endsWith('-heading-font') || name === 'aero-interface-size'))
           continue;
         const group = ['aero-settings-headers-mini-writing', 'aero-plan-limits-glass',
@@ -878,7 +883,8 @@ function installMarkers(doc) {
 }
 
 // Own the SVG overlap filters and transcript masks for one renderer.
-function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks = false) {
+function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks = false,
+                            translucentToasts = true) {
   const solidMenu = opaqueMenus && opaqueMenuSelector();
   const jumpSelector = jumpControl;
   const emptyMenu =
@@ -1869,17 +1875,30 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     if (state.shield.out.getAttribute('in') !== input) state.shield.out.setAttribute('in', input);
     positionZone(state.shield, e, panels);
   }
+  function toastMaskOpacity(item, style) {
+    if (style.visibility === 'hidden') return 0;
+    const opacity = Number(getComputedStyle(item).opacity);
+    if (!opacity) return 0;
+    // Keep strokes blurred on entry and while the message is legible.
+    // Ease back to the sharp frame only in the tail of Sonner's exit.
+    if (item.dataset.removed !== 'true' && item.dataset.swipeOut !== 'true') return 1;
+    const t = Math.min(1, opacity * 3);
+    return t * t * (3 - 2 * t);
+  }
   function positionZone(state, e, panels) {
     const r = e.getBoundingClientRect();
     const zoom = e.currentCSSZoom || Number(getComputedStyle(e).zoom) || 1;
     const regions = panels.map((n) => {
       const b = n.getBoundingClientRect();
+      const toast = toasts.get(n);
+      const style = getComputedStyle(n);
       return [
         (b.left - r.left) / zoom,
         (b.top - r.top) / zoom,
         b.width / zoom,
         b.height / zoom,
-        parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0,
+        parseFloat(style.borderTopLeftRadius) || 0,
+        toast ? toastMaskOpacity(toast, style) : 1,
       ];
     });
     // Measure current geometry on each update and reuse the SVG when its inputs match.
@@ -1908,7 +1927,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     const box = [left, top, right - left, bottom - top];
     const shapes = regions
       .map(
-        ([x, y, w, h, r]) =>
+        ([x, y, w, h, r, alpha]) =>
           '<rect x="' +
           (x - left) +
           '" y="' +
@@ -1919,7 +1938,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
           h +
           '" rx="' +
           Math.min(r, w / 2, h / 2) +
-          '" fill="white"/>',
+          '" fill="white"' + (alpha === 1 ? '' : ' opacity="' + alpha + '"') + '/>',
       )
       .join('');
     const zoneImage =
@@ -1943,6 +1962,52 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   // In transparent Electron windows backdrop-filter can leave the transcript sharp.
   // Filter the frame behind portalled menus, preserving its actual sidebar/chat tint.
   let frameBlur, modalOpen = false;
+  // Sonner moves and fades the list item, but only the rounded card paints.
+  // Keep removed=true items until unmount, including swipe-out animations.
+  const toasts = new Map();
+  const toastItem = '.codex-toast-area [data-sonner-toast]';
+  let toastFrame = 0;
+  function moveToasts() {
+    if (toastFrame) cancelAnimationFrame(toastFrame);
+    toastFrame = 0;
+    if (!frameBlur || !toasts.size) return;
+    if (frameBlur.toastZone)
+      positionZone(frameBlur.toastZone, frameBlur.frame, frameBlur.cards);
+    for (const item of toasts.values()) {
+      if ([item, item.closest('[data-sonner-toaster]')].some(node =>
+          node?.getAnimations().some(a => a.playState === 'running'))) {
+        toastFrame = requestAnimationFrame(moveToasts);
+        break;
+      }
+    }
+  }
+  function toastMotion(event) {
+    if (toasts.size && event.target.matches?.('[data-sonner-toast],[data-sonner-toaster]'))
+      moveToasts();
+  }
+  const toastChanges = translucentToasts && new MutationObserver(moveToasts);
+  const toastSizes = translucentToasts && new ResizeObserver(moveToasts);
+  const toastPortals = translucentToasts && new MutationObserver(findToasts);
+  function watchToastPortals() {
+    toastPortals.disconnect();
+    for (const area of document.querySelectorAll('.codex-toast-area'))
+      toastPortals.observe(area, { childList: true, subtree: true });
+    findToasts();
+  }
+  function findToasts() {
+    toastChanges.disconnect();
+    toastSizes.disconnect();
+    toasts.clear();
+    for (const item of document.querySelectorAll(toastItem)) {
+      const card = item.querySelector('.alert-root, [data-dismissible].rounded-2xl');
+      if (!card) continue;
+      toasts.set(card, item);
+      toastChanges.observe(item, { attributes: true });
+      toastSizes.observe(card);
+    }
+    syncFrameBlur();
+    moveToasts();
+  }
   function clearFrameBlur() {
     if (!frameBlur) return;
     const { frame, filter, panels, applied, value, priority } = frameBlur;
@@ -1952,10 +2017,27 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     filter.remove();
     frameBlur = null;
   }
-  // The toolbar can update without a sidebar scan. Keep both sets in one
-  // mask, even when only one of the menus moves or closes.
+  // A menu-sized blur averages entire lines of text into a flat fill under
+  // a short toast. Give each family its own mask in the same frame filter.
+  function frameZone(filter, name, sigma, input) {
+    const mask = name + 'Mask';
+    const zone = v('feImage', { preserveAspectRatio: 'none', result: mask }, filter);
+    v('feComposite', { in: input, in2: mask, operator: 'out', result: name + 'Sharp' }, filter);
+    const blur = v('feGaussianBlur', {
+      in: 'SourceGraphic', stdDeviation: sigma, result: name + 'Soft',
+    }, filter);
+    v('feComposite', {
+      in: name + 'Soft', in2: mask, operator: 'in', result: name + 'Inside',
+    }, filter);
+    // Add complementary premultiplied edges without a seam at rounded corners.
+    v('feComposite', {
+      in: name + 'Inside', in2: name + 'Sharp', operator: 'arithmetic', k2: 1, k3: 1,
+      result: name,
+    }, filter);
+    return { zone, blur };
+  }
   function syncFrameBlur(toolbar = frameBlur?.toolbar ?? []) {
-    const frame = !modalOpen && (toolbar.length || sidebarShields.size || framePickers.size) &&
+    const frame = !modalOpen && (toolbar.length || sidebarShields.size || framePickers.size || toasts.size) &&
       document.querySelector('[data-app-shell-frame]');
     // Top-layer popovers paint outside the frame despite their DOM parent.
     // Keep inline and native surfaces on their existing paths independently.
@@ -1967,13 +2049,17 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       return host && frame.contains(host);
     };
     const useBar = frame && toolbar.every(eligible);
-    const panels = useBar ? [...toolbar] : [];
+    const menus = useBar ? [...toolbar] : [];
+    const cards = [];
     if (frame) {
       for (const panel of sidebarShields)
-        if (eligible(panel)) panels.push(panel);
+        if (eligible(panel)) menus.push(panel);
       for (const panel of framePickers)
-        if (!sidebarShields.has(panel) && eligible(panel)) panels.push(panel);
+        if (!sidebarShields.has(panel) && eligible(panel)) menus.push(panel);
+      for (const card of toasts.keys())
+        if (eligible(card)) cards.push(card);
     }
+    const panels = menus.concat(cards);
     if (!panels.length) {
       clearFrameBlur();
       return false;
@@ -1988,23 +2074,22 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
         filterUnits: 'objectBoundingBox', primitiveUnits: 'userSpaceOnUse',
         'color-interpolation-filters': 'sRGB',
       }, svg);
-      const zone = v('feImage', { preserveAspectRatio: 'none', result: 'zone' }, filter);
-      v('feComposite', { in: 'SourceGraphic', in2: 'zone', operator: 'out', result: 'sharp' }, filter);
-      const blur = v('feGaussianBlur', {
-        in: 'SourceGraphic', stdDeviation: 12, result: 'soft',
-      }, filter);
-      v('feComposite', { in: 'soft', in2: 'zone', operator: 'in', result: 'inside' }, filter);
-      // Add complementary premultiplied edges without a seam at rounded corners.
-      v('feComposite', {
-        in: 'inside', in2: 'sharp', operator: 'arithmetic', k2: 1, k3: 1,
-      }, filter);
-      frameBlur = { frame, filter, zone, blur, panels: [], value: frame.style.filter,
+      frameBlur = { frame, filter, panels: [], value: frame.style.filter,
         priority: frame.style.getPropertyPriority('filter') };
-      positionZone(frameBlur, frame, panels);
+    }
+    if (!!frameBlur.menuZone !== !!menus.length || !!frameBlur.toastZone !== !!cards.length) {
+      const { filter } = frameBlur;
+      filter.replaceChildren();
+      frameBlur.toastZone = cards.length && frameZone(filter, 'toast', 4, 'SourceGraphic');
+      frameBlur.menuZone = menus.length && frameZone(filter, 'menu', 12, cards.length ? 'toast' : 'SourceGraphic');
+    }
+    frameBlur.cards = cards;
+    frameBlur.menus = menus;
+    if (cards.length) positionZone(frameBlur.toastZone, frame, cards);
+    if (menus.length) positionZone(frameBlur.menuZone, frame, menus);
+    if (!frameBlur.applied) {
       frame.style.setProperty('filter', 'url("#aero-local-menu-blur")', 'important');
       frameBlur.applied = frame.style.filter;
-    } else {
-      positionZone(frameBlur, frame, panels);
     }
     for (const panel of frameBlur.panels)
       if (!panels.includes(panel)) panel.removeAttribute('data-aero-local-blur');
@@ -2207,8 +2292,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   function refreshPanels(changed) {
     for (const state of pinned.values()) if (state.motion) return schedule();
     if (!changed.size) return;
-    if (frameBlur?.panels.some((panel) => changed.has(panel)))
-      positionZone(frameBlur, frameBlur.frame, frameBlur.panels);
+    if (frameBlur?.menus.some((panel) => changed.has(panel)))
+      positionZone(frameBlur.menuZone, frameBlur.frame, frameBlur.menus);
     for (const [layer, state] of filtered) {
       if (state.panels.some((panel) => changed.has(panel)))
         applyFilter(layer, state.panels, state.header);
@@ -2862,6 +2947,9 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     schedule();
   });
   const changes = new SurfaceObserver((records) => {
+    if (translucentToasts && records.some(r => r.target === document.body && r.type === 'childList' &&
+        [...r.addedNodes, ...r.removedNodes].some(n => n.matches?.('.codex-toast-area'))))
+      watchToastPortals();
     if (records.every(r => r.attributeName === 'data-app-shell-page-sidebar' ||
         r.attributeName === 'data-app-shell-sidebar-open')) {
       for (const [scroll, state] of pinned)
@@ -2920,6 +3008,15 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   document.addEventListener('scroll', onScroll, true);
   document.addEventListener('scrollend', rememberReadingPosition, true);
   function stop() {
+    if (translucentToasts) {
+      document.removeEventListener('transitionrun', toastMotion, true);
+      document.removeEventListener('animationstart', toastMotion, true);
+      toastPortals.disconnect();
+      toastChanges.disconnect();
+      toastSizes.disconnect();
+      cancelAnimationFrame(toastFrame);
+      toasts.clear();
+    }
     clearTimeout(resizeTimer);
     cancelAnimationFrame(queued);
     disposeBar();
@@ -2959,6 +3056,11 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   }
   try {
     update();
+    if (translucentToasts) {
+      document.addEventListener('transitionrun', toastMotion, true);
+      document.addEventListener('animationstart', toastMotion, true);
+      watchToastPortals();
+    }
   } catch (error) {
     stop();
     throw error;
@@ -4597,7 +4699,8 @@ function startControllers(root, active, settings, options, startup) {
   active.push(installStartupReveal(startup));
   const submenus = opaqueMenus ? null : installSubmenuOverlap();
   if (submenus) active.push(submenus);
-  active.push(installOverlapBlur(submenus?.schedule, opaqueMenus, settings[10] === true));
+  active.push(installOverlapBlur(submenus?.schedule, opaqueMenus, settings[10] === true,
+    options.translucentToasts));
   if (disableTooltips) active.push(installNativeTooltipSuppression());
   active.push(installPanelFades());
   active.push(installModalArtwork());
@@ -5132,7 +5235,51 @@ function styleSections() {
       }
     `],
 
-    ['aero-borderless-controls-settings-toasts', String.raw`
+    ['aero-notification-popups', String.raw`
+      /* Sonner unmounts after 200ms, before the app's relaxed 300ms
+         transition finishes. Swipe dismissal has its own animation. */
+      @media (prefers-reduced-motion: no-preference) {
+        ${glass} .codex-toast-area
+          [data-sonner-toast][data-removed="true"]:not([data-swipe-out="true"]):has([data-aero-local-blur]) {
+          transition-duration: min(var(--transition-duration-moderate, .2s), .2s) !important;
+        }
+      }
+      /* Paint each toast once. Sonner's extra backing would stack a white
+         surface under the status tint and hide the blurred frame. */
+      ${glass} .codex-toast-area [data-sonner-toast]
+        :has(> .alert-root[data-aero-local-blur]) {
+        background: none !important;
+      }
+      ${glass} .codex-toast-area [data-sonner-toast] [data-aero-local-blur] {
+        border-color: transparent !important;
+        --aero-toast-base: var(--color-surface-elevated-secondary, var(--color-surface, Canvas));
+        background: rgb(from var(--aero-toast-base) r g b / 50%) !important;
+      }
+      ${glass} .codex-toast-area .alert-root[data-aero-local-blur] {
+        &.bg-neutral-solid {
+          background-color: rgb(from var(--color-background-neutral-solid) r g b / 60%) !important;
+        }
+        &:is(.bg-success-solid, .bg-success-surface) {
+          --aero-toast-hue: var(--color-background-success-solid);
+        }
+        &:is(.bg-warning-solid, .bg-warning-surface) {
+          --aero-toast-hue: var(--color-background-warning-solid);
+        }
+        &:is(.bg-danger-solid, .bg-danger-surface) {
+          --aero-toast-hue: var(--color-background-danger-solid);
+        }
+        &:is(.bg-success-solid, .bg-success-surface, .bg-warning-solid,
+            .bg-warning-surface, .bg-danger-solid, .bg-danger-surface) {
+          --aero-toast-opacity: calc(46% + var(--aero-chat-tint) * .16);
+          background-color: light-dark(
+            hsl(from var(--aero-toast-hue) h 100% clamp(42, l, 50) / var(--aero-toast-opacity)),
+            hsl(from var(--aero-toast-hue) h 100% clamp(26, calc(l * .75), 40) / var(--aero-toast-opacity))
+          ) !important;
+          color: light-dark(black, white) !important;
+        }
+      }
+    `],
+    ['aero-borderless-controls-settings', String.raw`
       ${glass} ${borderlessControl},
         ${glass} ${borderlessControl}::before,
         ${glass} ${borderlessControl}::after {
@@ -7114,7 +7261,7 @@ function connect(electron, socket, session, install) {
     if (input.length > 512) return stop();
     if (!lines.length) return;
     const line = lines.at(-1);
-    if (!/^[\w.+-]+\/(balanced|low|full|custom)\/\d{1,3}\/\d{1,3}(\/(true|false)){8}$/.test(line))
+    if (!/^[\w.+-]+\/(balanced|low|full|custom)\/\d{1,3}\/\d{1,3}(\/(true|false)){9}$/.test(line))
       return stop();
     if (latest?.join('/') === line) return;
     const [version, preset, chrome, chat, ...flags] = line.split('/');
@@ -7170,6 +7317,7 @@ std::string ReadSettings() {
         Wh_GetIntSetting(L"OpaqueContextMenus") != 0,
         Wh_GetIntSetting(L"IMessageStyleDot") != 0,
         Wh_GetIntSetting(L"EnablePerformanceTweaks") != 0,
+        Wh_GetIntSetting(L"TranslucentNotificationPopups") != 0,
     };
     std::string signature = VersionPrefix() + preset + "/" +
                             std::to_string(chrome) + "/" + std::to_string(chat);
