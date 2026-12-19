@@ -3202,7 +3202,16 @@ function installSubmenuOverlap() {
   }
   function update() {
     queued = 0;
-    const menus = [...document.querySelectorAll('[role="menu"][data-state="open"]')].filter(
+    // Scrolling can move two open menus into overlap, but cannot open one.
+    // Count hidden menus too, since scrolling can bring them into view.
+    const open = document.querySelectorAll('[role="menu"][data-state="open"]');
+    if (open.length < 2) {
+      document.removeEventListener('scroll', schedule, true);
+      for (const parent of states.keys()) clear(parent);
+      return;
+    }
+    document.addEventListener('scroll', schedule, true);
+    const menus = [...open].filter(
       (m) => m.clientHeight && getComputedStyle(m).visibility === 'visible',
     );
     const byParent = new Map();
@@ -3316,10 +3325,9 @@ function installSubmenuOverlap() {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['data-state', 'aria-expanded', 'aria-controls', 'aria-labelledby'],
+    attributeFilter: ['role', 'data-state', 'aria-expanded', 'aria-controls', 'aria-labelledby'],
   });
   window.addEventListener('resize', schedule);
-  document.addEventListener('scroll', schedule, true);
   function stop() {
     observer.disconnect();
     window.removeEventListener('resize', schedule);

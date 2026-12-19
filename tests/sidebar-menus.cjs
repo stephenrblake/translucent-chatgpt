@@ -72,7 +72,9 @@ async function check(page, opaque, disableTooltips) {
     // The resize divider is only needed when collecting layers behind a popup.
     const query = document.querySelectorAll;
     window.layerScans = 0;
+    window.submenuScans = 0;
     document.querySelectorAll = function(selector) {
+      if (selector === '[role="menu"][data-state="open"]') window.submenuScans++;
       if (selector.includes('.sidebar-resize-handle-line')) window.layerScans++;
       return query.call(this, selector);
     };
@@ -85,6 +87,22 @@ async function check(page, opaque, disableTooltips) {
   });
   await settle();
   assert.equal(await page.evaluate(() => window.layerScans), 0, 'Layer scan without a popup');
+  const scrollSidebar = async () => {
+    await page.locator('aside').evaluate(el => {
+      window.submenuScans = 0;
+      el.scrollTop = el.scrollTop ? 0 : 40;
+    });
+    await settle();
+    return page.evaluate(() => window.submenuScans);
+  };
+  await page.locator('aside').evaluate(el => {
+    el.style.cssText = 'height:580px;overflow:auto';
+    el.insertAdjacentHTML('beforeend', '<div style="height:800px"></div>');
+  });
+  await settle();
+  assert.equal(await scrollSidebar(), 0, 'Idle sidebar scroll scanned for submenus');
+  assert.equal(await page.locator('aside').evaluate(el => el.scrollTop), 40);
+  await scrollSidebar();
   await page.evaluate(() => {
     document.body.insertAdjacentHTML('beforeend', `
       <diffs-container id="review" class="composer-diff-simple-line"></diffs-container>
@@ -100,10 +118,7 @@ async function check(page, opaque, disableTooltips) {
   });
   await settle();
   await checkTint(page.locator('#pop'), 0.45);
-  assert(await page.evaluate(() => {
-    delete document.querySelectorAll;
-    return window.layerScans > 0;
-  }), 'Missing popup layer scan');
+  assert(await page.evaluate(() => window.layerScans > 0), 'Missing popup layer scan');
   await checkTint(page.locator('#pop .bg-surface-elevated-secondary'), 0);
   await checkTint(page.locator('#pop .composer-diff-simple-line div'), 0);
   await checkTint(page.locator('#pop diffs-container'), 0);
@@ -256,6 +271,8 @@ async function check(page, opaque, disableTooltips) {
     const expected = opaque ? 1 : ['card', 'wrapped'].includes(kind) ? 0.2 : 0.3;
     await checkTint(surface, expected);
     if (kind === 'recent') {
+      assert.equal(await scrollSidebar(), 0, 'Single menu cannot overlap a submenu');
+      await scrollSidebar();
       await surface.evaluate(menu => {
         menu.querySelector('[role=menuitem]').setAttribute('aria-controls', 'child');
         document.body.insertAdjacentHTML('beforeend',
@@ -263,6 +280,8 @@ async function check(page, opaque, disableTooltips) {
       });
       await settle();
       await checkTint(page.locator('#child'), expected);
+      assert.equal((await scrollSidebar()) > 0, !opaque, 'Track open glass submenus');
+      await scrollSidebar();
     }
     if (glass) {
       await checkPixels(page, kind === 'recent');
@@ -296,6 +315,11 @@ async function check(page, opaque, disableTooltips) {
     await settle();
     assert.equal(await page.locator('#root').evaluate(el => el.style.filter), '', kind);
     assert.equal(await shields.count(), 0, 'Stale mask after ' + kind);
+    if (kind === 'recent') {
+      assert.equal(await scrollSidebar(), 0, 'Submenu tracking survived dismissal');
+      await scrollSidebar();
+      await page.evaluate(() => { delete document.querySelectorAll; });
+    }
   }
   if (!opaque) {
     // Toolbar-only mutations use a fast path separate from sidebar discovery.
