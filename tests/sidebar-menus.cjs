@@ -42,7 +42,7 @@ async function checkPixels(page, child) {
   await page.locator('#text').evaluate(el => el.style.cssText = '');
 }
 
-async function check(page, opaque) {
+async function check(page, opaque, disableTooltips) {
   await page.setContent(`<!doctype html>
     <html data-codex-os="win32" data-codex-window-type="electron">
     <style>
@@ -67,16 +67,24 @@ async function check(page, opaque) {
         </div></div></div>
       </main>
     </div>`);
-  await page.evaluate(({ js, opaque }) => {
+  await page.evaluate(({ js, opaque, disableTooltips }) => {
     document.querySelector('#text').textContent = 'CHAT TEXT '.repeat(150);
+    // The resize divider is only needed when collecting layers behind a popup.
+    const query = document.querySelectorAll;
+    window.layerScans = 0;
+    document.querySelectorAll = function(selector) {
+      if (selector.includes('.sidebar-resize-handle-line')) window.layerScans++;
+      return query.call(this, selector);
+    };
     const install = new Function('aeroSettings', 'windowSignature', 'location', js);
-    install(['balanced',60,60,true,true,true,true,true,opaque,true,true],
+    install(['balanced',60,60,disableTooltips,true,true,true,true,opaque,true,true],
       'test', { origin: 'app://-', pathname: '/index.html' });
-  }, { js, opaque });
+  }, { js, opaque, disableTooltips });
   const settle = () => page.evaluate(async () => {
     for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
   });
   await settle();
+  assert.equal(await page.evaluate(() => window.layerScans), 0, 'Layer scan without a popup');
   await page.evaluate(() => {
     document.body.insertAdjacentHTML('beforeend', `
       <diffs-container id="review" class="composer-diff-simple-line"></diffs-container>
@@ -92,6 +100,10 @@ async function check(page, opaque) {
   });
   await settle();
   await checkTint(page.locator('#pop'), 0.45);
+  assert(await page.evaluate(() => {
+    delete document.querySelectorAll;
+    return window.layerScans > 0;
+  }), 'Missing popup layer scan');
   await checkTint(page.locator('#pop .bg-surface-elevated-secondary'), 0);
   await checkTint(page.locator('#pop .composer-diff-simple-line div'), 0);
   await checkTint(page.locator('#pop diffs-container'), 0);
@@ -129,6 +141,48 @@ async function check(page, opaque) {
     assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
   }
   const shields = page.locator('feImage[result=shield]');
+  // A native chat preview is a card, even when ordinary hints are disabled.
+  await page.locator('aside').evaluate(sidebar => {
+    sidebar.insertAdjacentHTML('beforeend', `
+      <div id="thread-row">
+        <button data-app-action-sidebar-thread-row>Chat</button>
+        <div class="anchorHost-test" popover="manual">
+          <div data-anchor-positioning="native" data-placement="right"
+               class="surface-test card-test">Chat preview</div>
+        </div>
+        <div role="tooltip">Hint</div>
+      </div>`);
+    sidebar.querySelector('[popover]').showPopover();
+  });
+  await settle();
+  assert(await page.locator('#thread-row [data-anchor-positioning]').isVisible());
+  assert.equal(await page.locator('#thread-row [role=tooltip]').isVisible(), !disableTooltips);
+  await page.locator('#thread-row').evaluate(el => el.remove());
+  await settle();
+  for (const kind of ['project', 'thread', 'artifact', 'unrelated']) {
+    await page.evaluate(kind => {
+      const label = kind === 'artifact' ? 'aria-labelledby="recent"' : 'aria-label="Preview"';
+      const classes = kind === 'project' ? 'overflow-visible' : 'text-sm break-words whitespace-normal text-default';
+      const role = kind === 'unrelated' ? 'group' : 'presentation';
+      document.body.insertAdjacentHTML('beforeend', `
+        <div data-radix-popper-content-wrapper>
+          <div id="pop" role="dialog" ${label} data-side="right" data-state="open"
+               class="${classes}" style="background:white">
+            <div role="${role}" class="max-h-[inherit] rounded-[inherit]">Preview</div>
+          </div>
+        </div>`);
+    }, kind);
+    await settle();
+    const preview = page.locator('#pop');
+    const glass = !opaque && kind !== 'unrelated';
+    await checkTint(preview, glass ? 0.2 : 1);
+    assert.equal(await preview.evaluate(el => el.hasAttribute('data-aero-local-blur')), glass, kind);
+    assert.equal(await page.locator('#aero-local-menu-blur').count(), Number(glass), kind);
+    if (glass) await checkPixels(page, false);
+    await preview.evaluate(el => el.parentElement.remove());
+    await settle();
+    assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
+  }
   for (const kind of ['recent', 'right', 'project', 'overflow', 'existing', 'card', 'wrapped', 'other']) {
     await page.evaluate(kind => {
       const menu = document.createElement('div');
@@ -299,12 +353,14 @@ async function check(page, opaque) {
   const browser = await chromium.launch({ channel:'msedge' });
   try {
     for (const opaque of [false, true]) {
-      const page = await browser.newPage({ viewport:{ width:850, height:600 } });
-      const errors = [];
-      page.on('pageerror', error => errors.push(error.message));
-      await check(page, opaque);
-      assert.deepEqual(errors, []);
-      await page.close();
+      for (const disableTooltips of [true, false]) {
+        const page = await browser.newPage({ viewport:{ width:850, height:600 } });
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await check(page, opaque, disableTooltips);
+        assert.deepEqual(errors, []);
+        await page.close();
+      }
     }
     console.log('PASS model picker scrolling, sidebar menus, submenu, hover card, unrelated menu and opaque mode');
   } finally {

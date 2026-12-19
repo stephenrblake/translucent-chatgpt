@@ -24,18 +24,20 @@ These defaults apply to new installations. The transparency preset starts at **M
 
 Many of these settings are unrelated to transparency but are designed to complement the transparent look. Depending on your preferences and needs, you may wish to enable some or all of these.
 
-- **Disable tooltips** (off) hides hover hints, including native title text. Visible tooltips keep ChatGPT’s own colors, borders and shadows.
+- **Disable tooltips** (off) hides hover hints, including native title text. You can still hover over chats and projects in the sidebar to see their previews.
 - **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
 - **Auto-hide scrollbars** (on) shows the thumb while scrolling or hovering over the scrollbar.
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
 - **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
-- **Use opaque context menus** (off) makes right-click, three-dot and toolbar menus solid, including submenus.
+- **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
 - **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
 ## Other interface changes
 
-This mod makes some minor changes to the splash screen and app fade in to complement the alternate look. Recents hover preview cards stay hidden even when tooltips are enabled.
+Chat and project previews in the sidebar use a lighter tint than action menus. Both blur the content behind them while keeping the text in the popup sharp.
+
+The mod also adjusts the splash screen and the way the app fades in at startup.
 
 ## Compatibility
 

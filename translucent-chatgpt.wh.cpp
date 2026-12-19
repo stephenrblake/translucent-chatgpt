@@ -38,18 +38,20 @@ These defaults apply to new installations. The transparency preset starts at **M
 
 Many of these settings are unrelated to transparency but are designed to complement the transparent look. Depending on your preferences and needs, you may wish to enable some or all of these.
 
-- **Disable tooltips** (off) hides hover hints, including native title text. Visible tooltips keep ChatGPT’s own colors, borders and shadows.
+- **Disable tooltips** (off) hides hover hints, including native title text. You can still hover over chats and projects in the sidebar to see their previews.
 - **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
 - **Auto-hide scrollbars** (on) shows the thumb while scrolling or hovering over the scrollbar.
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
 - **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
-- **Use opaque context menus** (off) makes right-click, three-dot and toolbar menus solid, including submenus.
+- **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
 - **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
 ## Other interface changes
 
-This mod makes some minor changes to the splash screen and app fade in to complement the alternate look. Recents hover preview cards stay hidden even when tooltips are enabled.
+Chat and project previews in the sidebar use a lighter tint than action menus. Both blur the content behind them while keeping the text in the popup sharp.
+
+The mod also adjusts the splash screen and the way the app fades in at startup.
 
 ## Compatibility
 
@@ -100,7 +102,7 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
   $description: Enlarge the wordmark, titles and menu labels, and emphasize headings. Message text keeps its original size.
 - OpaqueContextMenus: false
   $name: Use opaque context menus
-  $description: Use solid backgrounds for right-click, three-dot and toolbar menus, submenus, project hover cards and model selection.
+  $description: Use solid backgrounds for right-click, three-dot and toolbar menus, submenus, sidebar previews and model selection.
 - IMessageStyleDot: false
   $name: Use iMessage-style Dot chat
   $description: Place Dot’s avatar and name in a taller header, instead of having them float over the conversation.
@@ -1912,7 +1914,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       if (!p.isConnected || p.contains(frame) || p.closest('[data-native-menu-surface]')) return false;
       if (!frame.contains(p) || p.matches(':popover-open')) return true;
       // The project card paints the rounded surface inside a top-layer anchor.
-      const host = (p.matches(projectCard) || p.matches(diffPreview)) && p.closest(':popover-open');
+      const host = (p.matches(sidebarPreview) || p.matches(diffPreview)) && p.closest(':popover-open');
       return host && frame.contains(host);
     };
     const useBar = frame && toolbar.every(eligible);
@@ -1986,12 +1988,11 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   const contextMenu =
     '[role="menu"][data-radix-menu-content]:not([data-state="closed"],' +
     '[data-radix-menubar-content],.bg-codex-application-menu)';
-  // Hovering a project opens a separate native popover or Radix dialog.
-  // Neither surface is linked to the project's actions button.
-  const projectCard = projectCardSelector();
-  function projectToggle(event) {
+  // Sidebar previews open independently of the row action buttons.
+  const sidebarPreview = sidebarPreviewSelector();
+  function previewToggle(event) {
     const host = event.target;
-    if (host.matches?.(projectCard) || (host.hasAttribute?.('popover') && host.querySelector(projectCard)))
+    if (host.matches?.(sidebarPreview) || (host.hasAttribute?.('popover') && host.querySelector(sidebarPreview)))
       schedule();
   }
   // Right-click menus have no button relationship. Associate only
@@ -2012,7 +2013,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   function identifySidebarShields(menus) {
     const next = new Set();
     for (const menu of menus) {
-      if (menu.matches(projectCard) || menu.matches(diffPreview)) {
+      if (menu.matches(sidebarPreview) || menu.matches(diffPreview)) {
         next.add(menu);
         continue;
       }
@@ -2081,7 +2082,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   }
   // A popover can move without scrolling the conversation or resizing its
   // contents. Keep its current layer boundaries for the opening animation.
-  const movingPanel = projectCard + ',' + diffPreview +
+  const movingPanel = sidebarPreview + ',' + diffPreview +
     ',[data-slot="popover-content"] [class~="group/summary-panel"]';
   let summaries = new Map(),
     summaryFrame = 0,
@@ -2503,14 +2504,17 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     const composerMenuSelector =
       '[data-radix-menubar-content]:is([aria-labelledby="application-menu-trigger-view-menu"],' +
       '[aria-labelledby="application-menu-trigger-help-menu"])';
-    const layers = [
-      ...document.querySelectorAll(
-        '.app-shell-left-panel,[data-app-navigation-rail],[data-app-shell-main-surface],' +
-          '[data-app-shell-surface-backing],.sidebar-resize-handle-line,' +
-          'header[data-app-shell-titlebar],[data-codex-composer-root],' +
-          '[data-thread-scroll-footer] aside.bg-surface',
-      ),
-    ];
+    const layers = menus.size
+      ? document.querySelectorAll(
+          '.app-shell-left-panel,[data-app-shell-main-surface],' +
+            '[data-app-shell-surface-backing],.sidebar-resize-handle-line,' +
+            'header[data-app-shell-titlebar],[data-codex-composer-root],' +
+            '[data-thread-scroll-footer] aside.bg-surface',
+        )
+      : [];
+    const composers = [...layers].filter(
+      (e) => e.matches('[data-codex-composer-root]') && e.clientHeight,
+    );
     for (const old of styledMenus)
       if (!menus.has(old)) {
         old.removeAttribute('data-aero-glass-menu');
@@ -2530,9 +2534,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       const summary = menu.matches(movingPanel) ? { key: summaryKey(box), bounds: [] } : null;
       if (summary) nextSummaries.set(menu, summary);
       const picker = pickers.has(menu);
-      const composers = layers.filter(
-        (e) => e.matches('[data-codex-composer-root]') && e.clientHeight,
-      );
       const labels = (menu.getAttribute('aria-labelledby') ?? '').split(/\s+/);
       const fromComposer =
         labels.some((id) => document.getElementById(id)?.closest('[data-codex-composer-root]')) ||
@@ -2622,8 +2623,6 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
         if (composite && (!base.matches('header[data-app-shell-titlebar]') || composite.contains(base)))
           continue;
         if (base.contains(menu) || menu.contains(base)) continue;
-        if (base.matches('[data-app-navigation-rail]') && base.closest('.app-shell-left-panel'))
-          continue;
         const scroller = [...base.querySelectorAll('.thread-scroll-container')].find(
           (s) => s.clientHeight,
         );
@@ -2685,7 +2684,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
       shareOverlay = overlay;
       overlay.setAttribute('data-aero-share-overlay', '');
       const sources = document.querySelectorAll(
-        '.app-shell-left-panel,[data-app-navigation-rail],header[data-app-shell-titlebar],' +
+        '.app-shell-left-panel,header[data-app-shell-titlebar],' +
           '[role="menubar"],.thread-scroll-container > ' + transcriptLayer + ',' +
           '[data-codex-composer-root],[data-thread-scroll-footer] aside.bg-surface,' +
           '[data-app-shell-surface-backing],' +
@@ -2857,7 +2856,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     )
       schedule();
   }
-  document.addEventListener('toggle', projectToggle, true);
+  document.addEventListener('toggle', previewToggle, true);
   document.addEventListener('contextmenu', sidebarGesture, true);
   document.addEventListener('pointerdown', sidebarGesture, true);
   document.addEventListener('transitionend', finishLayout, true);
@@ -2876,7 +2875,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     pageLayers.clear();
     sizes.disconnect();
     changes.disconnect();
-    document.removeEventListener('toggle', projectToggle, true);
+    document.removeEventListener('toggle', previewToggle, true);
     document.removeEventListener('contextmenu', sidebarGesture, true);
     document.removeEventListener('pointerdown', sidebarGesture, true);
     document.removeEventListener('transitionend', finishLayout, true);
@@ -3322,238 +3321,6 @@ function installSubmenuOverlap() {
     throw error;
   }
   return { stop, schedule };
-}
-
-function installProfilePeekProxy() {
-  const proxy = document.createElement('div');
-  proxy.setAttribute('data-aero-profile-peek-proxy', '');
-  proxy.setAttribute('aria-hidden', 'true');
-  const selector = '[data-slate-sidebar-content][class*="--app-shell-sidebar-popover-background"]';
-  const watched = new Set();
-  let current = null,
-    frameId = 0;
-  const clear = () => {
-    current?.removeAttribute('data-aero-profile-peek-anchor');
-    current = null;
-    proxy.remove();
-  };
-  const ro = new ResizeObserver(() => schedule());
-  const visible = (e) =>
-    e.clientWidth &&
-    e.clientHeight &&
-    getComputedStyle(e).visibility === 'visible' &&
-    !e.closest('[hidden],[inert]');
-  function sync() {
-    frameId = 0;
-    const panels = new Set(document.querySelectorAll(selector));
-    for (const e of watched)
-      if (!panels.has(e)) {
-        ro.unobserve(e);
-        watched.delete(e);
-      }
-    for (const e of panels)
-      if (!watched.has(e)) {
-        ro.observe(e);
-        watched.add(e);
-      }
-    const panel = [...panels].find(
-      (e) =>
-        visible(e) &&
-        [
-          ...(e.closest('[data-app-shell-frame]')?.querySelectorAll('[data-profile-scroll]') ??
-            []),
-        ].some(visible),
-    );
-    const frame = panel?.closest('[data-app-shell-frame]');
-    if (!frame || document.documentElement.classList.contains('electron-opaque')) {
-      clear();
-      return;
-    }
-    if (current !== panel) {
-      clear();
-      current = panel;
-      current.setAttribute('data-aero-profile-peek-anchor', '');
-    }
-    if (proxy.parentElement !== frame) frame.append(proxy);
-    const b = panel.getBoundingClientRect();
-    for (const [k, v] of Object.entries({
-      x: b.left + 'px',
-      y: b.top + 'px',
-      w: b.width + 'px',
-      h: b.height + 'px',
-      radius: getComputedStyle(panel).borderRadius,
-    })) {
-      const n = '--aero-peek-' + k;
-      if (proxy.style.getPropertyValue(n) !== v) proxy.style.setProperty(n, v);
-    }
-  }
-  function schedule(event) {
-    if (event?.target?.matches?.(messageViewports)) return;
-    if (!frameId) frameId = requestAnimationFrame(sync);
-  }
-  const o = new SurfaceObserver((records) => {
-    if (
-      records.some(
-        (r) =>
-          r.target !== proxy &&
-          (r.type === 'childList' ||
-            r.target.matches?.('[data-slate-sidebar-peeking],' + selector)),
-      )
-    )
-      schedule();
-  });
-  o.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ['style', 'class', 'data-slate-sidebar-peeking', 'hidden', 'aria-hidden'],
-  });
-  document.addEventListener('scroll', schedule, true);
-  window.addEventListener('resize', schedule);
-  function stop() {
-    cancelAnimationFrame(frameId);
-    o.disconnect();
-    ro.disconnect();
-    document.removeEventListener('scroll', schedule, true);
-    window.removeEventListener('resize', schedule);
-    clear();
-  }
-  try {
-    sync();
-  } catch (error) {
-    stop();
-    throw error;
-  }
-  return { stop };
-}
-
-function installProfilePeekBlur() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const add = (tag, attrs, parent) => {
-    const e = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-    parent.append(e);
-    return e;
-  };
-  const svg = add('svg', { width: 0, height: 0, 'aria-hidden': 'true' }, document.body);
-  svg.style.cssText = 'position:absolute;pointer-events:none';
-  const filter = add(
-    'filter',
-    {
-      id: 'aero-profile-peek-local-filter',
-      filterUnits: 'objectBoundingBox',
-      primitiveUnits: 'userSpaceOnUse',
-      x: '0%',
-      y: '0%',
-      width: '100%',
-      height: '100%',
-      'color-interpolation-filters': 'sRGB',
-    },
-    svg,
-  );
-  add('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: 20, result: 'soft' }, filter);
-  const zone = add('feFlood', { 'flood-color': 'white', result: 'zone' }, filter);
-  add(
-    'feComposite',
-    { in: 'SourceGraphic', in2: 'zone', operator: 'out', result: 'outside' },
-    filter,
-  );
-  add('feComposite', { in: 'soft', in2: 'zone', operator: 'in', result: 'inside' }, filter);
-  add(
-    'feComposite',
-    { in: 'inside', in2: 'outside', operator: 'arithmetic', k2: 1, k3: 1 },
-    filter,
-  );
-  let source = null,
-    proxy = null,
-    frameId = 0;
-  const clear = () => {
-    source?.removeAttribute('data-aero-profile-peek-underlay');
-    proxy?.removeAttribute('data-aero-profile-peek-direct');
-    source = null;
-    proxy = null;
-  };
-  const intersect = (a, b) =>
-    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-  const sync = () => {
-    frameId = 0;
-    const panel = document.querySelector('[data-aero-profile-peek-anchor]');
-    const p = document.querySelector('[data-aero-profile-peek-proxy]');
-    const b = panel?.getBoundingClientRect();
-    const sc =
-      b &&
-      [...document.querySelectorAll('[data-profile-scroll]')].find(
-        (e) => e.clientHeight && e.clientWidth && intersect(e.getBoundingClientRect(), b),
-      );
-    const layer =
-      sc &&
-      [...sc.children].find((e) => e.clientHeight && intersect(e.getBoundingClientRect(), b));
-    if (!layer || !p) {
-      clear();
-      return;
-    }
-    if (layer !== source || p !== proxy) {
-      clear();
-      source = layer;
-      proxy = p;
-      source.setAttribute('data-aero-profile-peek-underlay', '');
-      proxy.setAttribute('data-aero-profile-peek-direct', '');
-    }
-    const a = source.getBoundingClientRect(),
-      v = sc.getBoundingClientRect(),
-      scale = a.width / source.offsetWidth || 1;
-    const left = Math.max(b.left, v.left),
-      top = Math.max(b.top, v.top),
-      right = Math.min(b.right, v.right),
-      bottom = Math.min(b.bottom, v.bottom);
-    const rect = [
-      (left - a.left) / scale,
-      (top - a.top) / scale,
-      Math.max(0, right - left) / scale,
-      Math.max(0, bottom - top) / scale,
-    ].map((n) => n.toFixed(2));
-    for (const [i, k] of ['x', 'y', 'width', 'height'].entries())
-      if (zone.getAttribute(k) !== rect[i]) zone.setAttribute(k, rect[i]);
-  };
-  const schedule = (event) => {
-    if (event?.target?.matches?.(messageViewports)) return;
-    if (!frameId) frameId = requestAnimationFrame(sync);
-  };
-  const observer = new SurfaceObserver((records) => {
-    if (
-      records.some(
-        (r) =>
-          !svg.contains(r.target) &&
-          (r.type === 'childList' ||
-            r.target.matches?.('[data-aero-profile-peek-proxy],[data-slate-sidebar-content]') ||
-            r.attributeName === 'data-aero-profile-peek-anchor'),
-      )
-    )
-      schedule();
-  });
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ['style', 'data-aero-profile-peek-anchor'],
-  });
-  document.addEventListener('scroll', schedule, true);
-  window.addEventListener('resize', schedule);
-  function stop() {
-    cancelAnimationFrame(frameId);
-    observer.disconnect();
-    document.removeEventListener('scroll', schedule, true);
-    window.removeEventListener('resize', schedule);
-    clear();
-    svg.remove();
-  }
-  try {
-    sync();
-  } catch (error) {
-    stop();
-    throw error;
-  }
-  return { stop };
 }
 
 // A new markdown child inside a mounted message cannot replace the app title.
@@ -4051,8 +3818,7 @@ function installConversationHeader(dotHeader) {
     const bounds = pane.getBoundingClientRect();
     const toolbar = [...frame.querySelectorAll(toolbarSelector)].find((element) =>
       fitsToolbar(element.getBoundingClientRect(), bounds)) ?? catalog;
-    // The rail and the chat share a backing when the sidebar is collapsed.
-    // Their left edges also travel independently during a sidebar transition.
+    // The backing and chat can move independently during a sidebar transition.
     const workspace = pane.closest('[data-app-shell-workspace]') ?? frame;
     const backing = workspace.querySelector('[data-app-shell-surface-backing]');
     const portrait =
@@ -4742,8 +4508,6 @@ function startControllers(root, active, settings, options, startup) {
   if (disableTooltips) active.push(installNativeTooltipSuppression());
   active.push(installPanelFades());
   active.push(installModalArtwork());
-  active.push(installProfilePeekProxy());
-  active.push(installProfilePeekBlur());
   active.push(installInterfaceFont(openAISans));
   active.push(installScrollbars(autoHide, largerBars));
   active.push(installImageLightbox());
@@ -4857,15 +4621,20 @@ const catalogScroller =
 const catalogHeader = catalogScroller + ' [data-sticky][data-expand-search]';
 const diffPreview = '[data-radix-popper-content-wrapper] > [data-side]:has([data-testid="diff-preview-scroll"])';
 
-function projectCardSelector() {
-  return '[class~="[--native-hover-card-width:21rem]"],' +
+function sidebarPreviewSelector() {
+  // Project, thread and artifact previews share a presentation wrapper.
+  // The Radix dialog paints the background. Older clients use a scrollable
+  // child or a native popover instead.
+  return '[data-radix-popper-content-wrapper] > [role="dialog"]:is([aria-label],[aria-labelledby])' +
+    ':has(> [role="presentation"][class~="max-h-[inherit]"][class~="rounded-[inherit]"]),' +
+    '[class~="[--native-hover-card-width:21rem]"],' +
     '[role="dialog"][aria-label].overflow-visible:has(> .overflow-y-auto' +
     '[class~="max-h-[inherit]"][class~="rounded-[inherit]"])';
 }
 
 function opaqueMenuSelector() {
   return ':is([role="menu"],[data-aero-sidebar-overflow],.bg-codex-application-menu,' +
-    '[data-aero-opaque-picker],' + projectCardSelector() + ')';
+    '[data-aero-opaque-picker],' + sidebarPreviewSelector() + ')';
 }
 
 function actionMenuSelector() {
@@ -4992,7 +4761,7 @@ function styleSections() {
       }
 
       ${glass} [data-app-shell-frame]
-        :is(.app-shell-left-panel, [data-app-navigation-rail], [data-app-shell-main-surface],
+        :is(.app-shell-left-panel, [data-app-shell-main-surface],
             [data-app-shell-surface-backing]) {
         background-color: transparent !important;
         background-image: none !important;
@@ -5036,7 +4805,7 @@ function styleSections() {
         ${glass} [data-app-shell-frame]:not([data-app-shell-page-surface="true"])
         > :has(> [role="menubar"]),
         ${glass} [data-app-shell-frame]:not([data-app-shell-page-surface="true"])
-        :is(.app-shell-left-panel, [data-app-navigation-rail]:not(.app-shell-left-panel *)) {
+        .app-shell-left-panel {
         background-color: var(--aero-chrome-fill) !important;
         background-image: none !important;
       }
@@ -5417,7 +5186,7 @@ function styleSections() {
         ${tintedBorders}
       }
 
-      :root[data-windhawk-untinted-aero] :is(.app-shell-left-panel,[data-app-navigation-rail]) {
+      :root[data-windhawk-untinted-aero] .app-shell-left-panel {
         --aero-border-ramp: clamp(0%,calc((var(--aero-chrome-tint) - 70%) / 0.3),100%);
         ${tintedBorders}
       }
@@ -6110,78 +5879,6 @@ function styleSections() {
             g b / 1) 80%,color(from var(--color-chart-green,currentColor) srgb r g b / 1) 20%) srgb r g b
             / .8) !important;
         color: var(--color-text,CanvasText) !important;
-      }
-    `],
-
-    ['aero-disable-recents-hover-preview', String.raw`
-      ${desktop} .app-shell-left-panel
-        [data-app-action-sidebar-thread-row] ~ [class*="anchorHost-"]:has(>
-        [data-anchor-positioning][data-placement][class*="surface-"][class*="card-"]) {
-        display: none !important;
-      }
-    `],
-
-    ['aero-profile-sidebar-peek-glass', String.raw`
-      ${glass}
-        [data-app-shell-frame]:has([data-profile-scroll])
-        [data-slate-sidebar-content][class*="--app-shell-sidebar-popover-background"] {
-        background: color-mix(in srgb,var(--color-surface,Canvas) 20%,transparent) !important;
-        border-color: transparent !important;
-        box-shadow: none !important;
-        backdrop-filter: blur(10px) !important;
-      }
-    `],
-
-    ['aero-profile-peek-proxy-style', String.raw`
-      ${glass}
-        [data-aero-profile-peek-anchor]:not(#aero-peek-native-priority) {
-        anchor-name: --aero-profile-peek-panel;
-        backdrop-filter: none !important;
-      }
-
-      ${glass}
-        [data-aero-profile-peek-proxy] {
-        position: fixed;
-        position-anchor: --aero-profile-peek-panel;
-        left: anchor(left,var(--aero-peek-x));
-        top: anchor(top,var(--aero-peek-y));
-        width: anchor-size(width,var(--aero-peek-w));
-        height: anchor-size(height,var(--aero-peek-h));
-        pointer-events: none;
-        z-index: 39;
-        backdrop-filter: blur(10px);
-        background: transparent;
-        border-radius: var(--aero-peek-radius,12px);
-      }
-    `],
-
-    ['aero-profile-peek-direct-blur', String.raw`
-      ${glass}
-        [data-profile-scroll] > [data-aero-profile-peek-underlay] {
-        filter: url("#aero-profile-peek-local-filter") !important;
-      }
-
-      ${glass}
-        [data-aero-profile-peek-proxy][data-aero-profile-peek-direct] {
-        backdrop-filter: none !important;
-      }
-    `],
-
-    ['aero-profile-peek-semi-solid', String.raw`
-      ${glass}[data-aero-readability="semi"]
-        [data-app-shell-frame]:has([data-profile-scroll])
-        [data-slate-sidebar-content][class*="--app-shell-sidebar-popover-background"] {
-        background: color(from var(--color-surface,Canvas) srgb r g b / 1) !important;
-        backdrop-filter: none !important;
-      }
-
-      :root[data-aero-readability="semi"] [data-aero-profile-peek-proxy] {
-        display: none !important;
-      }
-
-      :root[data-aero-readability="semi"] [data-profile-scroll] >
-        [data-aero-profile-peek-underlay]:not(#aero-semi-profile-peek-priority) {
-        filter: none !important;
       }
     `],
 
