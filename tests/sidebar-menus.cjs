@@ -141,6 +141,32 @@ async function check(page, opaque, disableTooltips) {
     assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
   }
   const shields = page.locator('feImage[result=shield]');
+  for (const obstacle of [false, true]) {
+    const initial = await page.evaluate(obstacle => {
+      document.body.insertAdjacentHTML('beforeend', `
+        <div data-slot="popover-content" data-state="open"><div style="transform:translateY(8px)">
+          <div class="max-h-(--thread-summary-panel-available-height)"
+            ${obstacle ? 'data-pip-obstacle="thread-summary-panel-popover"' : ''}>
+            <div id="pop" class="group/summary-panel" style="background:white">
+              <div class="sticky" style="background:white"></div>
+            </div>
+          </div>
+        </div></div>`);
+      const panel = document.querySelector('#pop');
+      return [getComputedStyle(panel).backgroundColor, getComputedStyle(panel.firstElementChild).backgroundColor,
+        getComputedStyle(panel.parentElement.parentElement).transform];
+    }, obstacle);
+    await settle();
+    const panel = page.locator('#pop');
+    await checkTint(panel, 0.2);
+    assert.deepEqual(initial, [await panel.evaluate(el => getComputedStyle(el).backgroundColor),
+      'rgba(0, 0, 0, 0)', 'none']);
+    assert.equal(await panel.evaluate(el => el.hasAttribute('data-aero-local-blur')), true);
+    await checkPixels(page, false);
+    await panel.evaluate(el => el.closest('[data-slot]').remove());
+    await settle();
+    assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
+  }
   // A native chat preview is a card, even when ordinary hints are disabled.
   await page.locator('aside').evaluate(sidebar => {
     sidebar.insertAdjacentHTML('beforeend', `

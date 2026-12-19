@@ -74,6 +74,19 @@ async function run() {
   assert.equal(slow.signature, active.signature);
   assert.equal(embedded.calls.length + other.calls.length, 0);
 
+  // A renderer can lose its script context while navigating. Its siblings
+  // should update immediately and the next load should replay the latest save.
+  const execute = slow.executeJavaScript;
+  slow.executeJavaScript = async () => { throw Error('Context destroyed'); };
+  send(line('balanced'));
+  await flush();
+  assert.equal(active.signature, line('balanced').trim());
+  assert.equal(slow.signature, line('full').trim());
+  slow.executeJavaScript = execute;
+  slow.emit('did-finish-load');
+  await flush();
+  assert.equal(slow.signature, active.signature);
+
   const fresh = contents('window', 'about:blank');
   app.emit('web-contents-created', {}, fresh);
   fresh.getURL = () => 'app://-/index.html';
@@ -92,7 +105,7 @@ async function run() {
     assert.equal(c.signature, undefined);
   }
   assert.equal(fresh.calls.length, 1, 'dispatched into destroyed window');
-  console.log('PASS split and batched saves, stalled sibling, rapid saves, fresh window and unload');
+  console.log('PASS split and batched saves, stalled sibling, navigation recovery, rapid saves, fresh window and unload');
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });

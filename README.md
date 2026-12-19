@@ -13,16 +13,15 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 3. Under **Appearance → Visual Style**, choose how the glass looks.
    - **Color mode** switches between light and dark.
    - **Background** sets the color that tints the glass.
-4. In Windhawk, choose a transparency preset and save. Select **Custom** to adjust the sidebar and top bar separately from the chat pane.
-5. In ChatGPT, choose **File → New Window**. Once the new window opens, close the old one.
+4. In Windhawk, choose a transparency preset and save. New installations start with **Balanced**. Choose **Custom** to adjust the sidebar and top bar separately from the chat panes.
 
-**Experimental live settings.** On a standard Windhawk installation, saving settings updates open windows that loaded this build. Suspended windows may catch up when shown. If a window stays unchanged, or after updating or disabling the mod, repeat step 5. You can also fully quit and reopen ChatGPT.
+**Live settings (experimental).** Saving in Windhawk updates open ChatGPT windows. A suspended window may catch up when you return to it.
+
+**Upgrading from 1.0.** Your saved custom transparency carries over automatically. Leave either opacity slider at **-1** to keep its 1.0 value. To set a new opacity, choose **0** (no tint) through **100** (fully opaque). For example, 80% transparency equals 20% opacity.
 
 ## Options
 
-These defaults apply to new installations. The transparency preset starts at **More transparent**.
-
-Many of these settings are unrelated to transparency but are designed to complement the transparent look. Depending on your preferences and needs, you may wish to enable some or all of these.
+On a new installation, **-1** in **Custom** mode gives the sidebar and top bar 10% opacity and the chat panes 50% opacity.
 
 - **Disable tooltips** (off) hides hover hints, including native title text. You can still hover over chats and projects in the sidebar to see their previews.
 - **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
@@ -30,16 +29,20 @@ Many of these settings are unrelated to transparency but are designed to complem
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
 - **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
 - **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
-- **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
+- **Use iMessage-style Dot chat** (off) centers Dot’s avatar and name in a taller header above the conversation, even when the right panel is open.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
 ## Other interface changes
 
-Chat and project previews in the sidebar use a lighter tint than action menus. Both blur the content behind them while keeping the text in the popup sharp.
+Side chats use the same message styling and opacity as the main chat. The three-dot menu blurs the content behind it in either pane unless you turn on **Use opaque context menus**.
+
+Chat and project previews in the sidebar use a lighter tint than action menus. By default, both blur the content behind them while keeping the popup text sharp.
 
 The mod also adjusts the splash screen and the way the app fades in at startup.
 
 ## Compatibility
+
+If a window still looks unchanged after saving settings or updating the mod, choose **File → New Window** in ChatGPT. If the new window is also unchanged, fully quit and reopen ChatGPT.
 
 Designed for the x64 Microsoft Store version of ChatGPT (OpenAI.Codex) on Intel and AMD processors. Native ARM64 builds are unsupported. Tested on Windows 11 25H2 and 26H2.
 

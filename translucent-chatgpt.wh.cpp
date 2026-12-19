@@ -27,16 +27,15 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 3. Under **Appearance → Visual Style**, choose how the glass looks.
    - **Color mode** switches between light and dark.
    - **Background** sets the color that tints the glass.
-4. In Windhawk, choose a transparency preset and save. Select **Custom** to adjust the sidebar and top bar separately from the chat pane.
-5. In ChatGPT, choose **File → New Window**. Once the new window opens, close the old one.
+4. In Windhawk, choose a transparency preset and save. New installations start with **Balanced**. Choose **Custom** to adjust the sidebar and top bar separately from the chat panes.
 
-**Experimental live settings.** On a standard Windhawk installation, saving settings updates open windows that loaded this build. Suspended windows may catch up when shown. If a window stays unchanged, or after updating or disabling the mod, repeat step 5. You can also fully quit and reopen ChatGPT.
+**Live settings (experimental).** Saving in Windhawk updates open ChatGPT windows. A suspended window may catch up when you return to it.
+
+**Upgrading from 1.0.** Your saved custom transparency carries over automatically. Leave either opacity slider at **-1** to keep its 1.0 value. To set a new opacity, choose **0** (no tint) through **100** (fully opaque). For example, 80% transparency equals 20% opacity.
 
 ## Options
 
-These defaults apply to new installations. The transparency preset starts at **More transparent**.
-
-Many of these settings are unrelated to transparency but are designed to complement the transparent look. Depending on your preferences and needs, you may wish to enable some or all of these.
+On a new installation, **-1** in **Custom** mode gives the sidebar and top bar 10% opacity and the chat panes 50% opacity.
 
 - **Disable tooltips** (off) hides hover hints, including native title text. You can still hover over chats and projects in the sidebar to see their previews.
 - **Use OpenAI Sans for interface text** (off) sets the initial interface font. The **UI font** button in the ChatGPT Settings header switches fonts for the current window only.
@@ -44,16 +43,20 @@ Many of these settings are unrelated to transparency but are designed to complem
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
 - **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
 - **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
-- **Use iMessage-style Dot chat** (off) places Dot’s avatar and name in a taller header, instead of having them float over the conversation.
+- **Use iMessage-style Dot chat** (off) centers Dot’s avatar and name in a taller header above the conversation, even when the right panel is open.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
 
 ## Other interface changes
 
-Chat and project previews in the sidebar use a lighter tint than action menus. Both blur the content behind them while keeping the text in the popup sharp.
+Side chats use the same message styling and opacity as the main chat. The three-dot menu blurs the content behind it in either pane unless you turn on **Use opaque context menus**.
+
+Chat and project previews in the sidebar use a lighter tint than action menus. By default, both blur the content behind them while keeping the popup text sharp.
 
 The mod also adjusts the splash screen and the way the app fades in at startup.
 
 ## Compatibility
+
+If a window still looks unchanged after saving settings or updating the mod, choose **File → New Window** in ChatGPT. If the new window is also unchanged, fully quit and reopen ChatGPT.
 
 Designed for the x64 Microsoft Store version of ChatGPT (OpenAI.Codex) on Intel and AMD processors. Native ARM64 builds are unsupported. Tested on Windows 11 25H2 and 26H2.
 
@@ -63,28 +66,37 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 
 // ==WindhawkModSettings==
 /*
-- Transparency: full
+- Transparency: balanced
   $name: Transparency
-  $description: Save to update open windows. If a window stays unchanged, choose File → New Window.
+  $description: Save to update open ChatGPT windows.
   $options:
   - full: More transparent
   - balanced: Balanced
   - low: More opaque
   - custom: Custom
-- ChromeOpacity: 10
+- ChromeOpacity: -1
   $name: Sidebar and top bar opacity (%)
-  $description: Used in Custom. 0 adds no tint and 100 is opaque.
-  #! $min: 0
+  $description: -1 uses your saved 1.0 tint (10% on a new install). 0 adds no tint and 100 is opaque.
+  #! $min: -1
   #! $max: 100
   #! $format: slider
   #! $showIf: {Transparency: custom}
-- ChatOpacity: 50
+- ChatOpacity: -1
   $name: Chat pane opacity (%)
-  $description: Used in Custom. 0 adds no tint and 100 is opaque.
-  #! $min: 0
+  $description: -1 uses your saved 1.0 tint (50% on a new install). 0 adds no tint and 100 is opaque.
+  #! $min: -1
   #! $max: 100
   #! $format: slider
   #! $showIf: {Transparency: custom}
+# Keep the original keys in the schema so settings saves retain their values.
+- ChromeTransparency: 90
+  $name: Saved 1.0 sidebar and top bar transparency (%)
+  $description: Only used when sidebar and top bar opacity is -1.
+  #! $hideIf: {Transparency: [full, balanced, low, custom]}
+- ChatTransparency: 50
+  $name: Saved 1.0 chat pane transparency (%)
+  $description: Only used when chat pane opacity is -1.
+  #! $hideIf: {Transparency: [full, balanced, low, custom]}
 - DisableTooltips: false
   $name: Disable tooltips
   $description: Hide tooltips in ChatGPT.
@@ -1913,8 +1925,8 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     const eligible = (p) => {
       if (!p.isConnected || p.contains(frame) || p.closest('[data-native-menu-surface]')) return false;
       if (!frame.contains(p) || p.matches(':popover-open')) return true;
-      // The project card paints the rounded surface inside a top-layer anchor.
-      const host = (p.matches(sidebarPreview) || p.matches(diffPreview)) && p.closest(':popover-open');
+      // A popup can paint its rounded surface inside a top-layer anchor.
+      const host = p.matches(movingPanel) && p.closest(':popover-open');
       return host && frame.contains(host);
     };
     const useBar = frame && toolbar.every(eligible);
@@ -1998,7 +2010,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   // Right-click menus have no button relationship. Associate only
   // the next new menu with that gesture.
   const projectRow = '[data-sidebar-project-mode],[data-sidebar-project-drop-zone="project-row"]';
-  const sidebarTrigger = '.app-shell-left-panel,' + projectRow +
+  const sidebarTrigger = '.app-shell-left-panel,[data-thread-floating-chat-actions],' + projectRow +
     ',[aria-label="Project actions"],[aria-label^="Project actions for "]';
   let sidebarShields = new Set();
   let framePickers = new Set();
@@ -2013,7 +2025,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   function identifySidebarShields(menus) {
     const next = new Set();
     for (const menu of menus) {
-      if (menu.matches(sidebarPreview) || menu.matches(diffPreview)) {
+      if (menu.matches(movingPanel)) {
         next.add(menu);
         continue;
       }
@@ -2082,8 +2094,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   }
   // A popover can move without scrolling the conversation or resizing its
   // contents. Keep its current layer boundaries for the opening animation.
-  const movingPanel = sidebarPreview + ',' + diffPreview +
-    ',[data-slot="popover-content"] [class~="group/summary-panel"]';
+  const movingPanel = sidebarPreview + ',' + diffPreview + ',' + summaryPopup;
   let summaries = new Map(),
     summaryFrame = 0,
     summaryUntil = 0;
@@ -2623,17 +2634,20 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
         if (composite && (!base.matches('header[data-app-shell-titlebar]') || composite.contains(base)))
           continue;
         if (base.contains(menu) || menu.contains(base)) continue;
-        const scroller = [...base.querySelectorAll('.thread-scroll-container')].find(
+        // Main and side chats can share a surface. A popup may cover both.
+        const scrollers = [...base.querySelectorAll('.thread-scroll-container')].filter(
           (s) => s.clientHeight,
         );
-        const layer =
-          viewLayers.get(scroller) ??
-          scroller?.querySelector(':scope > ' + transcriptLayer) ??
-          base;
-        const target = scroller ?? base;
-        const hit = overlaps(box, target.getBoundingClientRect());
-        if (summary) summary.bounds.push([target, hit]);
-        if (hit && !layer.contains(menu)) {
+        for (const scroller of scrollers.length ? scrollers : [null]) {
+          const target = scroller ?? base;
+          const hit = overlaps(box, target.getBoundingClientRect());
+          if (summary) summary.bounds.push([target, hit]);
+          if (!hit) continue;
+          const layer =
+            viewLayers.get(scroller) ??
+            scroller?.querySelector(':scope > ' + transcriptLayer) ??
+            base;
+          if (layer.contains(menu)) continue;
           addRegion(layer, menu);
           visible.add(layer);
         }
@@ -3750,7 +3764,7 @@ function installConversationHeader(dotHeader) {
     spaceHeadings = [];
     spaceScrollers = new Set();
     if (!state) return;
-    const { pane, layer, viewport, host, portrait, transcript, backing } = state;
+    const { pane, layer, viewport, host, portrait, transcript, backing, titlebar } = state;
     backing.removeAttribute('data-aero-page-band');
     backing.style.removeProperty('--aero-page-band');
     state = undefined;
@@ -3766,6 +3780,8 @@ function installConversationHeader(dotHeader) {
     transcript?.removeAttribute('data-aero-transcript-clearance');
     transcript?.style.removeProperty('--aero-transcript-top-padding');
     host?.removeAttribute('data-aero-dot-viewport-host');
+    host?.style.removeProperty('--aero-dot-inset');
+    titlebar?.style.removeProperty('--aero-dot-divider-clip');
     if (!portrait || !portrait.hasAttribute('data-aero-dot-portrait')) return;
     if (portrait.isConnected && portrait.matches(':popover-open')) portrait.hidePopover();
     portrait.removeAttribute('popover');
@@ -3779,9 +3795,9 @@ function installConversationHeader(dotHeader) {
     }
   }
 
-  function fitsToolbar(r, bounds) {
-    return r.height >= 24 && r.height <= 96 && r.width >= bounds.width * 0.45 &&
-      Math.abs(r.top - bounds.top) < 30 && r.right > bounds.left && r.left < bounds.right;
+  function fitsToolbar(r, bounds, chat = bounds) {
+    return r.height >= 24 && r.height <= 96 && r.width >= chat.width * 0.45 &&
+      Math.abs(r.top - bounds.top) < 30 && r.right > chat.left && r.left < chat.right;
   }
   function update() {
     pending = 0;
@@ -3816,8 +3832,12 @@ function installConversationHeader(dotHeader) {
       return;
     }
     const bounds = pane.getBoundingClientRect();
+    // The shell can also contain a browser or side chat. The conversation
+    // viewport follows the divider even when the shell width stays fixed.
+    const view = dot && viewport?.parentElement?.getBoundingClientRect();
+    const dotBounds = view?.width ? view : null;
     const toolbar = [...frame.querySelectorAll(toolbarSelector)].find((element) =>
-      fitsToolbar(element.getBoundingClientRect(), bounds)) ?? catalog;
+      fitsToolbar(element.getBoundingClientRect(), bounds, dotBounds ?? bounds)) ?? catalog;
     // The backing and chat can move independently during a sidebar transition.
     const workspace = pane.closest('[data-app-shell-workspace]') ?? frame;
     const backing = workspace.querySelector('[data-app-shell-surface-backing]');
@@ -3839,7 +3859,7 @@ function installConversationHeader(dotHeader) {
     }
     const bar = toolbar.getBoundingClientRect();
     const surface = backing.getBoundingClientRect();
-    const zoom = space ? pane.currentCSSZoom || 1 : 1;
+    const zoom = space || dot ? pane.currentCSSZoom || 1 : 1;
     const top = Math.max(bounds.top - 12 * zoom, Math.min(bounds.top, surface.top));
     if (
       state?.pane !== pane ||
@@ -3850,18 +3870,27 @@ function installConversationHeader(dotHeader) {
       state.transcript !== transcript
     ) {
       clear();
-      let host;
+      let host, inset;
       for (
-        let element = dot?.parentElement;
+        let child = dot, element = dot?.parentElement;
         element && element !== pane;
-        element = element.parentElement
+        child = element, element = element.parentElement
       ) {
         const r = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const padding = parseFloat(style.paddingTop);
         if (
-          Math.abs(r.top - bounds.top) <= 1 &&
-          Math.abs(parseFloat(getComputedStyle(element).paddingTop) - bar.height) <= 1
+          Math.abs(r.top - bounds.top) <= zoom &&
+          Math.abs(padding * zoom - bar.height) <= zoom
         ) {
-          host = element;
+          // The workspace row reserves the tab strip for both panes. Extend
+          // only the conversation column, even if the other pane opens later.
+          if (style.display === 'flex' && style.flexDirection.startsWith('row')) {
+            host = child;
+            inset = padding;
+          } else {
+            host = element;
+          }
           break;
         }
       }
@@ -3873,8 +3902,12 @@ function installConversationHeader(dotHeader) {
       const transcriptPadding = transcript
         ? parseFloat(getComputedStyle(transcript).paddingBlockStart) || 0
         : 0;
-      state = { pane, layer, viewport, host, portrait, toolbar, backing, transcript, transcriptPadding };
-      if (host) {
+      const titlebar = portrait ? toolbar.closest('header[data-app-shell-titlebar]') : null;
+      state = { pane, layer, viewport, host, portrait, toolbar, titlebar, backing, transcript, transcriptPadding };
+      if (inset) {
+        host.setAttribute('data-aero-dot-viewport-host', 'column');
+        set(host, '--aero-dot-inset', inset + 'px');
+      } else if (host) {
         // Flex hosts grow into the negative top margin. A fixed full-height
         // host needs that space added back to keep the footer in place.
         const fixed = getComputedStyle(host).flexGrow === '0' &&
@@ -3898,21 +3931,18 @@ function installConversationHeader(dotHeader) {
     }
 
     state.chat = !!transcript && !space && !dot;
-    layoutHeader(bounds, bar, surface, top, dot, space, zoom);
+    layoutHeader(bounds, bar, surface, top, dotBounds, space, zoom);
   }
 
-  function layoutHeader(bounds, bar, surface, top, dot, space, zoom) {
+  function layoutHeader(bounds, bar, surface, top, dotBounds, space, zoom) {
     const { pane, backing, viewport, portrait, transcript } = state;
     const corner = Math.abs(surface.left - bounds.left) < 4
       ? getComputedStyle(backing).borderTopLeftRadius : '0px';
     const native = getComputedStyle(pane);
     set(pane, '--aero-header-top', (top - bounds.top) / zoom + 'px');
-    const dotBody =
-      dot?.querySelector(':scope > .thread-pane, :scope > .workspace > .thread-pane') ?? dot;
-    const dotBounds = dotBody?.getBoundingClientRect();
-    const bodyLeft = dotBounds?.width ? dotBounds.left - bounds.left : 0;
-    const bodyRight = dotBounds?.width
-      ? bounds.right - dotBounds.right - (parseFloat(native.borderRightWidth) || 0)
+    const bodyLeft = dotBounds ? (dotBounds.left - bounds.left) / zoom : 0;
+    const bodyRight = dotBounds
+      ? (bounds.right - dotBounds.right) / zoom - (parseFloat(native.borderRightWidth) || 0)
       : 0;
     // The pane gains a border when the sidebar opens. Keep its compensation
     // on the header so the transcript never inherits the changing offset.
@@ -3930,19 +3960,30 @@ function installConversationHeader(dotHeader) {
       ].join(' '),
     );
     if (portrait) {
-      set(portrait, '--aero-portrait-x', bounds.left + bounds.width / 2 + 'px');
-      set(portrait, '--aero-portrait-max-width', Math.max(80, bounds.width - 160) + 'px');
+      const chat = dotBounds ?? bounds;
+      if (state.titlebar) {
+        const strip = state.titlebar.getBoundingClientRect();
+        const left = Math.max(0, chat.left - strip.left);
+        const right = Math.max(0, strip.right - chat.right);
+        const scale = state.titlebar.currentCSSZoom || 1;
+        const clip = right >= left ? 'inset(0 0 0 ' + (chat.right - strip.left) / scale + 'px)'
+          : 'inset(0 ' + (strip.right - chat.left) / scale + 'px 0 0)';
+        set(state.titlebar, '--aero-dot-divider-clip', clip);
+      }
+      set(portrait, '--aero-portrait-x', (chat.left + chat.width / 2) / zoom + 'px');
+      set(portrait, '--aero-portrait-max-width', Math.max(80, chat.width / zoom - 160) + 'px');
       if (!portrait.matches(':popover-open')) portrait.showPopover();
     }
     const bottom = portrait
-      ? bounds.top + Math.max(bar.height, portrait.offsetHeight + 12)
+      ? bounds.top + Math.max(bar.height, (portrait.offsetHeight + 12) * zoom)
       : bar.bottom;
-    if (!space) set(state.layer, '--aero-header-height', Math.max(0, bottom - top) + 'px');
+    if (!space) set(state.layer, '--aero-header-height', Math.max(0, bottom - top) / zoom + 'px');
     if (portrait)
-      set(portrait, '--aero-portrait-y', bounds.top + (bottom - bounds.top) / 2 + 'px');
+      set(portrait, '--aero-portrait-y', (bounds.top + bottom) / (2 * zoom) + 'px');
     if (viewport) {
       const viewportTop = viewport.getBoundingClientRect().top;
-      const overlap = Math.max(0, bottom - viewportTop);
+      const viewportZoom = portrait ? viewport.currentCSSZoom || 1 : 1;
+      const overlap = Math.max(0, bottom - viewportTop) / viewportZoom;
       set(viewport, '--aero-scrollbar-start', overlap + 'px');
       if (transcript) {
         // Reserve space in the scroll flow. Keep it independent of recycled turns and pagination.
@@ -3956,7 +3997,7 @@ function installConversationHeader(dotHeader) {
           transcript.toggleAttribute('data-aero-transcript-clearance', clearance > 0);
         }
       }
-      set(viewport, '--aero-transcript-header-top', top - viewportTop + 'px');
+      set(viewport, '--aero-transcript-header-top', (top - viewportTop) / viewportZoom + 'px');
     }
 
     const candidates = space
@@ -4619,6 +4660,7 @@ const messageViewports = threadViewport + ',' + dotViewport;
 const catalogScroller =
   '[data-app-shell-main-surface] [class~="@container/skills-grid"] [data-app-shell-inline-page-header]';
 const catalogHeader = catalogScroller + ' [data-sticky][data-expand-search]';
+const summaryPopup = '[data-slot="popover-content"] [class~="group/summary-panel"]';
 const diffPreview = '[data-radix-popper-content-wrapper] > [data-side]:has([data-testid="diff-preview-scroll"])';
 
 function sidebarPreviewSelector() {
@@ -4773,6 +4815,16 @@ function styleSections() {
             var(--aero-backing-tint), transparent) !important;
       }
 
+      /* Both chats already share the surface backing and message styles.
+         The tab stack adds a solid fill. Inactive chats stay mounted when
+         switching to a browser or file tab, so only match the active chat. */
+      ${glass} [data-app-shell-frame][data-app-shell-page-surface="true"]
+        [data-app-shell-main-surface] [data-app-shell-tabs] >
+        :has(> [data-app-shell-tab-panel-controller][data-tab-id^="sidechat"]:not(
+          [hidden], [inert], [aria-hidden="true"])) {
+        background-color: transparent !important;
+      }
+
       /* Ease the background to the edge during the first half of the
          300 ms sidebar collapse. Opening and dragging still follow the
          live panel width without a second transition. */
@@ -4883,15 +4935,17 @@ function styleSections() {
     `],
 
     ['aero-summary-no-slide', String.raw`
-      [data-slot="popover-content"] > div:has(> [data-pip-obstacle="thread-summary-panel-popover"]) {
+      [data-slot="popover-content"] > div:has(> :is([data-pip-obstacle="thread-summary-panel-popover"],
+        [class*="--thread-summary-panel-available-height"])) {
         transform: none !important;
       }
     `],
 
+    // Side chat omits the optional picture-in-picture obstacle marker.
+    // Paint the card and sticky rows before the first blur measurement.
     ['aero-summary-stable-fill', String.raw`
       ${glass}
-        [data-slot="popover-content"] [data-pip-obstacle="thread-summary-panel-popover"]
-        [class~="group/summary-panel"] {
+        ${summaryPopup} {
         background-color: color-mix(in srgb, var(--color-surface, Canvas) 20%, transparent)
             !important;
         background-image: none !important;
@@ -4899,11 +4953,9 @@ function styleSections() {
       }
 
       ${glass}
-        [data-slot="popover-content"] [data-pip-obstacle="thread-summary-panel-popover"]
-        [class~="group/summary-panel"] .sticky,
+        ${summaryPopup} .sticky,
         ${glass}
-        [data-slot="popover-content"] [data-pip-obstacle="thread-summary-panel-popover"]
-        [class~="group/summary-panel"] .sticky::before {
+        ${summaryPopup} .sticky::before {
         background-color: transparent !important;
         background-image: none !important;
       }
@@ -5993,15 +6045,6 @@ function styleSections() {
       }
 
       ${glass}
-        [data-slot="popover-content"] [class~="group/summary-panel"][data-aero-glass-menu] .sticky,
-        ${glass}
-        [data-slot="popover-content"] [class~="group/summary-panel"][data-aero-glass-menu]
-        .sticky::before {
-        background-color: transparent !important;
-        background-image: none !important;
-      }
-
-      ${glass}
         [class~="group/realtime-voice-thread"] .absolute.inset-0.z-30.bg-surface:has(> .text-center h2) {
         background-color: transparent !important;
         background-image: none !important;
@@ -6618,9 +6661,29 @@ function styleSections() {
         height: calc(100% + var(--aero-header-scroll-extension, 0px)) !important;
       }
 
-      [data-aero-dot-viewport-host] {
+      /* In split view the toolbar's own bottom border and the workspace
+         divider can coincide halfway down the taller Dot portrait. */
+      [data-app-shell-frame]:has([data-aero-dot-portrait])
+        header[data-app-shell-titlebar]::after,
+      [data-app-shell-frame]:has([data-aero-dot-portrait])
+        header[data-app-shell-titlebar] > :is(
+          [data-app-shell-header-divider]:not([data-app-shell-header-divider="content"]),
+          [aria-hidden="true"].border-b-hairline.border-strong) {
+        clip-path: var(--aero-dot-divider-clip, inset(100%)) !important;
+      }
+
+      [data-app-shell-frame]:has([data-aero-dot-portrait])
+        [data-app-shell-main-titlebar][class~="after:border-b"]::after {
+        border-block-color: transparent !important;
+      }
+
+      [data-aero-dot-viewport-host]:not([data-aero-dot-viewport-host="column"]) {
         padding-top: 0 !important;
         margin-top: var(--aero-header-top) !important;
+      }
+
+      [data-aero-dot-viewport-host="column"] {
+        margin-top: calc(var(--aero-header-top) - var(--aero-dot-inset)) !important;
       }
 
       [data-aero-dot-viewport-host="full"] {
@@ -7025,6 +7088,15 @@ std::string VersionPrefix() {
     return std::string(version.begin(), version.end()) + "/";
 }
 
+// Windhawk adds defaults for new keys on upgrade. Reserve -1 for inheritance
+// so every explicit opacity, including zero, wins over the old transparency.
+int ReadOpacity(PCWSTR opacityKey, PCWSTR transparencyKey) {
+    const int opacity = Wh_GetIntSetting(opacityKey);
+    if (opacity == -1)
+        return 100 - std::clamp(Wh_GetIntSetting(transparencyKey), 0, 100);
+    return std::clamp(opacity, 0, 100);
+}
+
 std::string ReadSettings() {
     auto setting = WindhawkUtils::StringSetting::make(L"Transparency");
     if (!setting.get() || !*setting.get()) return {};
@@ -7034,8 +7106,8 @@ std::string ReadSettings() {
                          : mode == L"low"      ? "low"
                                                : "full";
 
-    const int chrome = std::clamp(Wh_GetIntSetting(L"ChromeOpacity"), 0, 100);
-    const int chat = std::clamp(Wh_GetIntSetting(L"ChatOpacity"), 0, 100);
+    const int chrome = ReadOpacity(L"ChromeOpacity", L"ChromeTransparency");
+    const int chat = ReadOpacity(L"ChatOpacity", L"ChatTransparency");
     // Build the document signature and renderer payload from the same flags.
     const bool flags[] = {
         Wh_GetIntSetting(L"DisableTooltips") != 0,
