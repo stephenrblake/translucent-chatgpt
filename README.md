@@ -33,7 +33,7 @@ On a new installation, **-1** in **Custom** mode gives the sidebar and top bar 1
 - **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
 - **Use translucent notification popups** (on) blurs the content behind brief notifications and removes their borders. Turn it off to restore ChatGPT’s original styling and dismissal animations.
 - **Use iMessage-style Dot chat** (off) centers Dot’s avatar and name in a taller header above the conversation, even when the right panel is open.
-- **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
+- **Enable performance tweaks** (on) reduces layout work while the sidebar moves. It also remembers the heights of completed Mermaid diagrams in this window.
 
 ## Skydive (experimental)
 

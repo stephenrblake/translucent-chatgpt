@@ -358,6 +358,50 @@ async function check(page, opaque, disableTooltips) {
       await page.evaluate(() => { delete document.querySelectorAll; });
     }
   }
+  // Opening alongside a sidebar change and closing alone use different mutation batches.
+  const released = await page.evaluate(async () => {
+    const tick = () => new Promise(requestAnimationFrame);
+    const portal = document.createElement('div');
+    portal.setAttribute('data-radix-popper-content-wrapper', '');
+    portal.innerHTML = '<div class="bg-codex-application-menu" role="menu" data-radix-menubar-content>' +
+      '<button role="menuitem"><span class="truncate">Action</span></button></div>';
+    const label = portal.querySelector('span');
+    const other = document.querySelector('#recent');
+    const title = other.textContent;
+    other.textContent = 'Updated';
+    document.body.append(portal);
+    await tick();
+    await tick();
+    const marked = label.hasAttribute('data-aero-ui-font-text');
+    portal.remove();
+    await tick();
+    await tick();
+    other.textContent = title;
+    return marked && !label.hasAttribute('data-aero-ui-font-text');
+  });
+  assert(released, 'Interface font retained a dismissed toolbar menu');
+  await settle();
+  if (!opaque && !disableTooltips) {
+    // A portal may empty itself after mutation delivery but before frame cleanup.
+    await page.evaluate(async () => {
+      const portal = document.createElement('div');
+      portal.innerHTML = '<button><span>Action</span></button>';
+      document.body.append(portal);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const label = portal.querySelector('span');
+      if (!label.hasAttribute('data-aero-ui-font-text')) throw Error('Expected a marked label');
+      window.retiredLabel = new WeakRef(label);
+      portal.remove();
+      await Promise.resolve();
+      portal.replaceChildren();
+    });
+    await settle();
+    const session = await page.context().newCDPSession(page);
+    await session.send('HeapProfiler.collectGarbage');
+    await session.detach();
+    assert(await page.evaluate(() => !window.retiredLabel.deref()), 'Font retained a detached label');
+  }
   if (!opaque) {
     // Toolbar-only mutations use a fast path separate from sidebar discovery.
     const toggle = async (id, open) => {
@@ -424,6 +468,14 @@ async function check(page, opaque, disableTooltips) {
     await root.evaluate(el => el.style.removeProperty('filter'));
   }
   await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
+    '<div class="unified-search-dialog" data-state="open"></div>'));
+  await settle();
+  const scrollbar = () => page.locator('.thread-scroll-container').evaluate(el => getComputedStyle(el).scrollbarColor);
+  assert.equal(await scrollbar(), 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+  await page.locator('.unified-search-dialog').evaluate(el => el.dataset.state = 'closed');
+  await settle();
+  assert.equal(await scrollbar(), 'auto');
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
     '<div role="menu" id="picker"><div data-model-picker-view="simple">Pick</div></div>'));
   await settle();
   assert.equal(await page.locator(opaque ? '[data-aero-opaque-picker]' : '#aero-local-menu-blur').count(), 1);
@@ -431,7 +483,8 @@ async function check(page, opaque, disableTooltips) {
   await settle();
   assert.equal(await root.evaluate(el => el.style.filter), '');
   assert.equal(await page.locator(
-    '#aero-local-menu-blur,[data-aero-local-blur],[data-aero-opaque-picker],[data-aero-glass-menu]',
+    '#aero-local-menu-blur,[data-aero-local-blur],[data-aero-opaque-picker],[data-aero-glass-menu],' +
+    '[data-aero-search-open],[data-aero-modal-focus]',
   ).count(), 0);
 
 }

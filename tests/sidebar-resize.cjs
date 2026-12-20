@@ -97,6 +97,17 @@ async function checkNativeScroll(page, tweaks) {
       checkFade();
       if (getComputedStyle(row).getPropertyValue('--aero-transcript-mask').trim() !== 'none')
         throw Error('Moving mask inherited by messages');
+      for (const key of ['--aero-scrollbar-start', '--aero-transcript-header-top', '--aero-transcript-top-padding'])
+        if (getComputedStyle(row).getPropertyValue(key)) throw Error('Message inherited ' + key);
+      // Replace a turn during native scrolling. The fade must follow even
+      // when the scroll height is unchanged and no resize would fire.
+      sc.addEventListener('scroll', () => {
+        content.lastElementChild.replaceWith(content.lastElementChild.cloneNode(true));
+      }, { once: true });
+      sc.scrollTop += 100;
+      await settle();
+      checkFade();
+      if (Math.abs(position() - start) > 1) throw Error('Turn replacement moved the passage');
       const range = sc.scrollHeight;
       for (const dy of [90, 100, -110, -80, 14000, -14000]) {
         sc.scrollTop += dy;
@@ -258,6 +269,8 @@ async function check(page, nested) {
       const current = pane.querySelector('[data-aero-conversation-header]');
       if (!probe.headers || current?.getBoundingClientRect().height !== height)
         throw Error('Header did not follow the new toolbar');
+      if (nested && !getComputedStyle(message.closest('[data-aero-glass-layer]')).maskImage.includes(height + 'px'))
+        throw Error('Pinned fade did not follow the new toolbar');
     }
     if (nested) {
       if (!message.closest('[data-aero-glass-layer]')) throw Error('Nested transcript not pinned');
