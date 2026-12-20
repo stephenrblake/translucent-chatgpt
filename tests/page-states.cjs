@@ -90,6 +90,15 @@ async function check(page, opaque) {
     await page.locator('#slot').evaluate((slot, html) => { slot.innerHTML = html; }, html);
     await settle();
     assert.ok((await on()).includes(name), name + ' was not set');
+    if (name === 'data-aero-dot-open') {
+      // Dot can change presentation without replacing its root or changing classes.
+      for (const floating of [true, false]) {
+        await page.locator('.messaging-root').evaluate(
+          (dot, value) => dot.toggleAttribute('data-floating', value), floating);
+        await settle();
+        assert.equal((await on()).includes(name), !floating, 'Dot marker did not follow data-floating');
+      }
+    }
     await page.locator('#slot').evaluate(slot => slot.replaceChildren());
     await settle();
     assert.deepEqual(await on(), [], name + ' was not cleared');

@@ -1,5 +1,28 @@
 // Exercise a real local pipe and the bootstrap retry limits without loading Electron.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const { section, runNative } = require('./mod-source.cjs');
+
+// Node may be available before Electron exposes the browser APIs. These
+// callbacks must only spend probes, not the three full install attempts.
+const probe = new vm.Script(section('R"CHECK(', ')CHECK"').slice('R"CHECK('.length));
+function ready(electron, type = 'browser') {
+  const process = {
+    type,
+    execPath: 'mock',
+    getBuiltinModule: () => ({ createRequire: () => () => {
+      if (!electron) throw Error('Electron is not registered yet');
+      return electron;
+    } }),
+  };
+  return probe.runInNewContext({ process });
+}
+const available = { app: {}, webContents: {} };
+assert.equal(ready(available, 'renderer'), false);
+assert.equal(ready(null), false);
+assert.equal(ready({ app: {} }), false);
+assert.equal(ready({ webContents: {} }), false);
+assert.equal(ready(available), true);
 
 runNative(String.raw`
 #include <windows.h>
@@ -56,7 +79,7 @@ bool RunInContext(void*, Handle, std::string_view code) {
         return scenario == "success";
     }
     ++probes;
-    return scenario != "no-browser" && probes > 1;
+    return scenario != "no-browser" && probes > 4;
 }
 ${section('Handle* Bootstrap(', 'bool InstallBrowserHook(')}
 int main(int argc, char** argv) {
@@ -68,11 +91,11 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 1000; ++i)
         assert(Bootstrap(nullptr, &value, &probes, value, nullptr, 0, nullptr) == &value);
     if (scenario == "success") {
-        assert(probes == 2 && installs == 1 && !logs);
+        assert(probes == 5 && installs == 1 && !logs);
         assert(WaitForSingleObject(g_stop, 0) == WAIT_TIMEOUT);
     } else {
         if (scenario == "no-browser") assert(probes == 256 && !installs);
-        else assert(probes == 4 && installs == 3);
+        else assert(probes == 7 && installs == 3);
         assert(logs == 1 && WaitForSingleObject(g_stop, 0) == WAIT_OBJECT_0);
     }
     CloseHandle(g_stop);
