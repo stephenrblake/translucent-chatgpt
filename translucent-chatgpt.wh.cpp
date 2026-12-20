@@ -2233,7 +2233,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
   }
   // A popover can move without scrolling the conversation or resizing its
   // contents. Keep its current layer boundaries for the opening animation.
-  const movingPanel = sidebarPreview + ',' + diffPreview + ',' + summaryPopup;
+  const movingPanel = sidebarPreview + ',' + diffPreview + ',' + summaryPopup + ',' + selectionBar;
   let summaries = new Map(),
     summaryFrame = 0,
     summaryUntil = 0;
@@ -2312,7 +2312,7 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
     if (frameBlur?.menus.some((panel) => changed.has(panel)))
       positionZone(frameBlur.menuZone, frameBlur.frame, frameBlur.menus);
     for (const [layer, state] of filtered) {
-      if (state.panels.some((panel) => changed.has(panel)))
+      if (changed.has(layer) || state.panels.some((panel) => changed.has(panel)))
         applyFilter(layer, state.panels, state.header);
     }
   }
@@ -2795,6 +2795,19 @@ function installOverlapBlur(onPopupMove, opaqueMenus = false, performanceTweaks 
           addRegion(layer, menu);
           visible.add(layer);
         }
+      }
+    }
+    // The selection bar is a separate portal, outside the frame image blurred
+    // by a sidebar preview. Cut only the preview's rounded footprint out of it.
+    for (const [bar, state] of nextSummaries) {
+      if (!state || !bar.matches(selectionBar) || modalOpen) continue;
+      for (const [preview, peer] of nextSummaries) {
+        if (!peer || !preview.matches(sidebarPreview) || bar.contains(preview)) continue;
+        const hit = overlaps(bar.getBoundingClientRect(), preview.getBoundingClientRect());
+        state.bounds.push([preview, hit]);
+        peer.bounds.push([bar, hit]);
+        if (hit && (filtered.has(bar) || getComputedStyle(bar).filter === 'none'))
+          addRegion(bar, preview);
       }
     }
     followSummaries(nextSummaries);
@@ -4833,6 +4846,9 @@ const catalogScroller =
   '[data-app-shell-main-surface] [class~="@container/skills-grid"] [data-app-shell-inline-page-header]';
 const catalogHeader = catalogScroller + ' [data-sticky][data-expand-search]';
 const summaryPopup = '[data-slot="popover-content"] [class~="group/summary-panel"]';
+// The unstyled composer popover delegates its fill to the formatting or link row.
+const selectionBar = '[data-slot="popover-content"][aria-label].select-none > ' +
+  '[role="presentation"].bg-surface-elevated-secondary.flex-wrap';
 const diffPreview = '[data-radix-popper-content-wrapper] > [data-side]:has([data-testid="diff-preview-scroll"])';
 
 function sidebarPreviewSelector() {
@@ -4848,12 +4864,12 @@ function sidebarPreviewSelector() {
 
 function opaqueMenuSelector() {
   return ':is([role="menu"],[data-aero-sidebar-overflow],.bg-codex-application-menu,' +
-    '[data-aero-opaque-picker],' + sidebarPreviewSelector() + ')';
+    '[data-aero-opaque-picker],' + selectionBar + ',' + sidebarPreviewSelector() + ')';
 }
 
 function actionMenuSelector() {
   const picker = '[data-model-picker-view],[data-model-picker-power-slider]';
-  return ':is([role="menu"],[data-aero-sidebar-overflow],.bg-codex-application-menu)' +
+  return ':is([role="menu"],[data-aero-sidebar-overflow],.bg-codex-application-menu,' + selectionBar + ')' +
     ':not(' + picker + ',:has(' + picker + '))';
 }
 

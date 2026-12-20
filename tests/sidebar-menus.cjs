@@ -200,6 +200,46 @@ async function check(page, opaque, disableTooltips) {
   assert.equal(await page.locator('#thread-row [role=tooltip]').isVisible(), !disableTooltips);
   await page.locator('#thread-row').evaluate(el => el.remove());
   await settle();
+  // A persistent formatting portal can remain open behind a sidebar preview.
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
+    <div data-radix-popper-content-wrapper style="position:fixed;left:280px;top:160px">
+      <div data-slot="popover-content" aria-label="Selection" class="select-none">
+        <div id="format" role="presentation" class="flex-wrap bg-surface-elevated-secondary"
+             style="background:white;width:330px;height:40px;border-radius:12px">
+          <button style="width:140px;height:40px;border:none;
+            background:repeating-linear-gradient(90deg,black 0 4px,white 4px 8px)"></button>
+        </div>
+      </div>
+    </div>`));
+  await settle();
+  const bar = page.locator('#format');
+  await checkTint(bar, opaque ? 1 : 0.3);
+  assert.equal(await bar.evaluate(el => el.hasAttribute('data-aero-local-blur')), !opaque);
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
+    <div data-radix-popper-content-wrapper>
+      <div id="pop" role="dialog" aria-label="Preview">
+        <div role="presentation" class="max-h-[inherit] rounded-[inherit]"></div>
+      </div>
+    </div>`));
+  await settle();
+  if (!opaque) await checkPixels(page, true);
+  const preview = page.locator('#pop');
+  const clipped = () => bar.evaluate(el => getComputedStyle(el).filter !== 'none');
+  assert.equal(await clipped(), !opaque);
+  await bar.evaluate(el => el.parentElement.parentElement.style.transform = 'translateX(200px)');
+  await settle();
+  assert.equal(await clipped(), false);
+  await bar.evaluate(el => el.parentElement.parentElement.style.transform = '');
+  await settle();
+  assert.equal(await clipped(), !opaque);
+  const [first, last] = disableTooltips ? [preview, bar] : [bar, preview];
+  await first.evaluate(el => el.remove());
+  await settle();
+  assert.equal(await last.evaluate(el => getComputedStyle(el).filter), 'none');
+  assert.equal(await last.evaluate(el => el.hasAttribute('data-aero-local-blur')), !opaque);
+  await last.evaluate(el => el.remove());
+  await settle();
+  assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
   for (const kind of ['project', 'thread', 'artifact', 'unrelated']) {
     await page.evaluate(kind => {
       const label = kind === 'artifact' ? 'aria-labelledby="recent"' : 'aria-label="Preview"';
