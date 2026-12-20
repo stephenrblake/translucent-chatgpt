@@ -1,13 +1,8 @@
 // Run with Node.js, Playwright and Microsoft Edge. This exercises the embedded
 // installer in isolated pages. Native delivery requires a separate desktop test.
-const fs = require('node:fs');
-const path = require('node:path');
 const { chromium } = require('playwright');
 
-const file = path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp');
-const source = fs.readFileSync(file, 'utf8');
-const js = source.split('R"JS(')[1].split(')JS"')[0];
-const version = source.match(/^\/\/ @version\s+(\S+)/m)[1];
+const { js, version } = require('./mod-source.cjs');
 
 function exerciseDocument({ js, version, reverse }) {
   const root = document.documentElement;

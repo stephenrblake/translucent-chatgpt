@@ -1,11 +1,8 @@
 // Run with Node.js, Playwright and Microsoft Edge.
 const assert = require('node:assert/strict');
 const checkBand = require('./check-header-band.cjs');
-const fs = require('node:fs');
-const path = require('node:path');
 const { chromium } = require('playwright');
-const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp'), 'utf8');
-const js = source.split('R"JS(')[1].split(')JS"')[0];
+const { js } = require('./mod-source.cjs');
 
 async function check(page, dark, scale) {
   const ink = dark ? 244 : 26;

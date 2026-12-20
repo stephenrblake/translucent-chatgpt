@@ -1,38 +1,33 @@
 // Compile the actual process selection and startup code with isolated hook stubs.
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp'), 'utf8');
-const section = (start, end) => {
-  const i = source.indexOf(start), j = source.indexOf(end, i);
-  assert(i >= 0 && j > i, start);
-  return source.slice(i, j);
-};
+const { source, section, runNative } = require('./mod-source.cjs');
 assert.match(source, /^- EnableSkydive: false$/m);
 assert.match(source, /^- SkydiveMinimizeBlur: true$/m);
-assert.match(source, /^  \$name: Enable Translucency in Skydive \(experimental\)$/m);
+assert.match(source, /^ {2}\$name: Enable Translucency in Skydive \(experimental\)$/m);
 const minimizeSetting = section('- SkydiveMinimizeBlur:', '*/');
-assert.match(minimizeSetting, /^  \$name: Keep Skydive blurred when minimizing \(experimental\)$/m);
-assert.match(minimizeSetting, /^  #! \$showIf: \{EnableSkydive: true\}$/m);
+assert.match(minimizeSetting, /^ {2}\$name: Keep Skydive blurred when minimizing \(experimental\)$/m);
+assert.match(minimizeSetting, /^ {2}#! \$showIf: \{EnableSkydive: true\}$/m);
 assert.match(source, /^\/\/ @include +Skydive\.exe$/m);
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'translucent-hosts-'));
-try {
-  fs.writeFileSync(path.join(dir, 'test.cpp'), String.raw`
+runNative(String.raw`
 #include <windows.h>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <cassert>
 using namespace std::literals;
 ${section('enum class Host {', 'static Host CurrentHost()')}
 Host requested;
+void Wh_Log(const wchar_t*) {}
 Host CurrentHost() { return requested; }
-bool enabled, minimize;
+bool enabled, minimize, failChannel, failHook;
 int channels, hooks, settings, closes;
-bool OpenChannel() { ++channels; return true; }
-bool InitializeHook() { return true; }
+bool OpenChannel() {
+    ++channels;
+    if (failChannel) throw std::runtime_error("channel setup failed");
+    return true;
+}
+bool InitializeHook() { return !failHook; }
 void CloseChannel() { ++closes; }
 int Wh_GetIntSetting(std::wstring_view name) {
     ++settings;
@@ -75,13 +70,10 @@ int main() {
     assert(Wh_ModInit() && channels == 1 && !hooks && !settings);
     Wh_ModUninit();
     assert(closes == 1);
+    failHook = true;
+    assert(!Wh_ModInit() && channels == 2 && closes == 2);
+    failChannel = true;
+    assert(!Wh_ModInit() && channels == 3 && closes == 3);
 }
 `);
-  const compiler = process.env.CXX || path.join(process.env.ProgramFiles, 'Windhawk', 'Compiler', 'bin', 'clang++.exe');
-  execFileSync(compiler, ['--config=x86_64-w64-windows-gnu.cfg', '-std=c++23', '-static',
-    'test.cpp', '-o', 'test.exe'], { cwd: dir, stdio: 'inherit' });
-  execFileSync(path.join(dir, 'test.exe'), [], { stdio: 'inherit' });
-  console.log('PASS packaged hosts, renderer exclusion, opt-in, minimize switch and channel isolation');
-} finally {
-  fs.rmSync(dir, { recursive: true, force: true });
-}
+console.log('PASS packaged hosts, renderer exclusion, opt-in, minimize switch and channel isolation');

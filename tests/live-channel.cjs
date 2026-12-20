@@ -1,15 +1,12 @@
 // Exercise the embedded main-process listener without Windhawk or Electron.
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp'), 'utf8');
-const live = source.split('R"LIVE(')[1].split(')LIVE"')[0];
+const { live, version } = require('./mod-source.cjs');
 const connect = vm.runInNewContext('(' + live + ')');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const line = mode => '1.1/' + mode + '/60/60' + '/false'.repeat(9) + '\n';
+const line = mode => version + '/' + mode + '/60/60' + '/false'.repeat(9) + '\n';
 
 function contents(type = 'window', url = 'app://-/index.html?test') {
   const c = new EventEmitter();
@@ -46,7 +43,7 @@ async function run() {
   function install(settings, signature) {
     if (settings.length !== 12 || settings.slice(3).some(v => typeof v !== 'boolean'))
       throw Error('bad settings');
-    applied(signature);
+    globalThis.applied(signature);
   }
   connect({ app, webContents }, socket, 'session', install);
   let resume;

@@ -1,11 +1,8 @@
 // Run with Node.js, Playwright and Microsoft Edge.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { chromium } = require('playwright');
 
-const file = path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp');
-const js = fs.readFileSync(file, 'utf8').split('R"JS(')[1].split(')JS"')[0];
+const { js } = require('./mod-source.cjs');
 
 async function checkTint(surface, expected) {
   const alpha = await surface.evaluate(el => {

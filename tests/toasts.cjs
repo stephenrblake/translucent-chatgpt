@@ -1,8 +1,6 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const { chromium } = require('playwright');
-const js = fs.readFileSync(require.resolve('../translucent-chatgpt.wh.cpp'), 'utf8')
-  .split('R"JS(')[1].split(')JS"')[0];
+const { js } = require('./mod-source.cjs');
 
 // Sample the composited image, including the backing behind the inner card.
 async function checkGlass(page) {
@@ -17,7 +15,7 @@ async function checkGlass(page) {
     ['success-surface',.46],['danger-surface',.46],['warning-surface',.46],
     ['neutral-solid',.4],['surface-elevated-secondary',.5],
   ]) {
-    await page.evaluate(v => { card.className = 'alert-root bg-' + v; }, variant);
+    await page.evaluate(v => { window.card.className = 'alert-root bg-' + v; }, variant);
     const samples = [];
     for (const bg of ['black','white','repeating-linear-gradient(90deg,black 0 4px,white 4px 8px)',
       'repeating-linear-gradient(90deg,black 0 12px,white 12px 24px)']) {
@@ -43,7 +41,6 @@ async function checkGlass(page) {
       assert.deepEqual(shot.edge.rgb,shot.inside.rgb,variant + ' border and center differ');
     const delta = white.outside.mean-black.outside.mean;
     const transmission = (white.inside.mean-black.inside.mean)/delta;
-    console.log(variant,transmission.toFixed(3),black.inside.rgb,white.inside.rgb);
     if (expected === .46) {
       const [r,g,b] = black.inside.rgb;
       assert(Math.min(r,g,b) <= 1 && Math.max(r,g,b) >= 255 * (1-expected) * .5, 'Washed out ' + variant);
@@ -57,7 +54,7 @@ async function checkGlass(page) {
     assert(lines.inside.range > 30 && lines.inside.range < delta * expected * .95);
     assert(Math.abs(stripes.inside.mean-(white.inside.mean+black.inside.mean)/2)<5);
   }
-  await page.evaluate(() => { card.className = 'alert-root bg-success-solid'; });
+  await page.evaluate(() => { window.card.className = 'alert-root bg-success-solid'; });
 }
 
 async function check(page, opaque) {
@@ -90,12 +87,12 @@ async function check(page, opaque) {
       if (enabled !== undefined) settings.push(enabled);
       install(settings,settings.join('/'),{origin:'app://-',pathname:'/index.html'});
     };
-    preset('balanced',68);
+    window.preset('balanced',68);
     window.area = document.querySelector('.codex-toast-area');
-    area.innerHTML = '<div data-sonner-toast><div class="backing">' +
+    window.area.innerHTML = '<div data-sonner-toast><div class="backing">' +
       '<div class="alert-root bg-success-solid"></div></div></div>';
-    window.item = area.firstChild;
-    window.card = item.querySelector('.alert-root');
+    window.item = window.area.firstChild;
+    window.card = window.item.querySelector('.alert-root');
     window.tick = () => new Promise(requestAnimationFrame);
   }, {js,opaque});
   await page.waitForSelector('.alert-root[data-aero-local-blur]');
@@ -103,21 +100,21 @@ async function check(page, opaque) {
   await page.screenshot({clip:{x:120,y:60,width:260,height:84}});
   const move = async (key,value) => {
     const result = await page.evaluate(async ([key,value]) => {
-      item.dataset[key] = value;
+      window.item.dataset[key] = value;
       let maxError = 0, frames = 0, fading = 0, previous = 1;
       const entering = key === 'mounted';
-      const duration = Math.max(...item.getAnimations().map(a => a.effect.getTiming().duration));
+      const duration = Math.max(...window.item.getAnimations().map(a => a.effect.getTiming().duration));
       do {
-        await tick();
+        await window.tick();
         // Sample after all animation callbacks for this frame.
         await new Promise(resolve => setTimeout(resolve,0));
         const zone = document.querySelector('#aero-local-menu-blur feImage');
         const svg = decodeURIComponent(zone.getAttribute('href').split(',')[1]);
         const rect = new DOMParser().parseFromString(svg,'image/svg+xml').querySelector('rect');
-        const b = card.getBoundingClientRect();
+        const b = window.card.getBoundingClientRect();
         const base = document.querySelector('#root').getBoundingClientRect();
         const z = document.querySelector('#root').currentCSSZoom || 1;
-        const alpha = Number(getComputedStyle(item).opacity);
+        const alpha = Number(getComputedStyle(window.item).opacity);
         const mask = Number(rect.getAttribute('opacity') ?? 1);
         if (entering || alpha >= 1/3) {
           if (mask !== Number(alpha > 0)) throw Error('Blur weakened too early');
@@ -130,11 +127,10 @@ async function check(page, opaque) {
           Math.abs(+zone.getAttribute('x') + +rect.getAttribute('x') - (b.left-base.left)/z),
           Math.abs(+zone.getAttribute('y') + +rect.getAttribute('y') - (b.top-base.top)/z));
         if (alpha > 0 && alpha < 1) frames++;
-      } while (item.getAnimations().some(a => a.playState === 'running'));
+      } while (window.item.getAnimations().some(a => a.playState === 'running'));
       return {key,frames,maxError,fading,duration,previous};
     }, [key,value]);
-    console.log(result);
-    assert(result.frames > 2 && result.maxError < 0.1);
+    assert(result.frames > 2 && result.maxError < 0.1, JSON.stringify(result));
     if (key === 'mounted') assert.equal(result.duration,300);
     else assert(result.duration === 200 && result.fading > 0 && result.previous === 0);
   };
@@ -142,20 +138,20 @@ async function check(page, opaque) {
   // A live toggle must restore the inner card, backing and stock exit
   // transition without waiting for a new notification.
   const stock = await page.evaluate(async () => {
-    preset('balanced',68,false);
-    item.dataset.removed = 'true';
-    await tick();
+    window.preset('balanced',68,false);
+    window.item.dataset.removed = 'true';
+    await window.tick();
     const result = {
-      fill:getComputedStyle(card).backgroundColor,
-      border:getComputedStyle(card).borderTopColor,
-      backing:getComputedStyle(card.parentElement).backgroundColor,
-      duration:getComputedStyle(item).transitionDuration,
+      fill:getComputedStyle(window.card).backgroundColor,
+      border:getComputedStyle(window.card).borderTopColor,
+      backing:getComputedStyle(window.card.parentElement).backgroundColor,
+      duration:getComputedStyle(window.item).transitionDuration,
       markers:document.querySelectorAll('[data-aero-local-blur],#aero-local-menu-blur').length,
     };
-    item.dataset.removed = 'false';
-    await Promise.all(item.getAnimations().map(a => a.finished));
-    preset('balanced',68,true);
-    await tick();
+    window.item.dataset.removed = 'false';
+    await Promise.all(window.item.getAnimations().map(a => a.finished));
+    window.preset('balanced',68,true);
+    await window.tick();
     return result;
   });
   assert.deepEqual(stock, {
@@ -170,10 +166,10 @@ async function check(page, opaque) {
     ['custom',100,.62], ['balanced',68,.54],
   ]) {
     const alpha = await page.evaluate(async ([mode,chat]) => {
-      preset(mode,chat);
-      await tick();
+      window.preset(mode,chat);
+      await window.tick();
       const ctx = document.createElement('canvas').getContext('2d');
-      ctx.fillStyle = getComputedStyle(card).backgroundColor;
+      ctx.fillStyle = getComputedStyle(window.card).backgroundColor;
       ctx.fillRect(0,0,1,1);
       return ctx.getImageData(0,0,1,1).data[3];
     }, [mode,chat]);
@@ -195,26 +191,26 @@ async function check(page, opaque) {
     assert.equal(await filter.locator('feImage[result="toastMask"]').count(),1);
   }
   await page.evaluate(() => {
-    area.insertAdjacentHTML('beforeend','<div data-sonner-toast data-mounted="true" style="top:240px">' +
+    window.area.insertAdjacentHTML('beforeend','<div data-sonner-toast data-mounted="true" style="top:240px">' +
       '<div data-dismissible="false" class="rounded-2xl"></div></div>');
   });
   await page.waitForSelector('[data-dismissible][data-aero-local-blur]');
   assert.equal(await page.locator('[data-dismissible]').evaluate(e => getComputedStyle(e).borderColor),
     'rgba(0, 0, 0, 0)');
   await move(opaque ? 'swipeOut' : 'removed','true');
-  await page.evaluate(() => item.remove());
+  await page.evaluate(() => window.item.remove());
   assert.equal(await page.locator('[data-aero-local-blur]').count(),1);
   assert.equal(await page.locator('#aero-local-menu-blur feImage').getAttribute('y'),'250');
   await page.emulateMedia({reducedMotion:'reduce'});
-  await page.evaluate(() => { area.firstChild.dataset.removed = 'true'; });
-  assert.equal(await page.evaluate(() => area.firstChild.getAnimations().length),0);
-  await page.evaluate(() => area.replaceChildren());
+  await page.evaluate(() => { window.area.firstChild.dataset.removed = 'true'; });
+  assert.equal(await page.evaluate(() => window.area.firstChild.getAnimations().length),0);
+  await page.evaluate(() => window.area.replaceChildren());
   assert.equal(await page.locator('#aero-local-menu-blur').count(),0);
   await page.evaluate(async () => {
-    area.append(item);
-    await tick();
+    window.area.append(window.item);
+    await window.tick();
     document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
-    await tick();
+    await window.tick();
   });
   assert.equal(await page.locator('[data-aero-local-blur],#aero-local-menu-blur').count(),0);
 }
@@ -228,5 +224,6 @@ async function check(page, opaque) {
       await check(page,opaque);
       await page.close();
     }
+    console.log('PASS notification tint, motion, reduced motion and cleanup');
   } finally { await browser.close(); }
 })();

@@ -1,12 +1,8 @@
 // Run with Node.js, Playwright and Microsoft Edge.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { chromium } = require('playwright');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'translucent-chatgpt.wh.cpp'), 'utf8');
-const js = source.split('R"JS(')[1].split(')JS"')[0];
-const version = source.match(/^\/\/ @version\s+(\S+)/m)[1];
+const { js, version } = require('./mod-source.cjs');
 
 async function layout(page, nested) {
   const editor = `<div data-composer-surface-variant="chat" id="editor"
