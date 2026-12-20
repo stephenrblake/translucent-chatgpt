@@ -41,17 +41,26 @@ async function layout(page, nested) {
     </div>`);
 }
 
-async function checkNativeScroll(page) {
+async function checkNativeScroll(page, tweaks) {
   await layout(page, true);
-  await page.evaluate(async ({ js, version }) => {
+  await page.evaluate(async ({ js, version, tweaks }) => {
     const sc = document.querySelector('.thread-scroll-container');
     sc.dataset.mcpAppScrollHost = 'true';
     sc.dataset.threadReading = 'anchored';
     const content = sc.querySelector('[data-thread-user-message-navigation-content]');
     content.innerHTML = '<div data-turn-key style="height:100px"><button>Edited 2 files</button></div>'.repeat(300);
     const row = content.children[51].firstElementChild;
+    const layer = content.parentElement;
+    const editor = document.querySelector('#editor');
+    document.head.appendChild(document.createElement('style')).textContent = `
+      .thread-scroll-container > div:has(> [data-thread-user-message-navigation-content]) {
+        display:flex; flex-direction:column; min-height:100%; overflow:clip;
+      }
+      [data-thread-user-message-navigation-content] { flex:1 0 auto }
+    `;
+    layer.style.setProperty('filter', 'contrast(1.1)', 'important');
     const install = new Function('aeroSettings', 'windowSignature', 'location', js);
-    install(['balanced',60,60,true,true,true,true,true,false,true,true], version,
+    install(['balanced',60,60,true,true,true,true,true,false,true,tweaks], version,
       { origin: 'app://-', pathname: '/index.html' });
     const settle = async () => {
       for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
@@ -70,18 +79,123 @@ async function checkNativeScroll(page) {
         await settle();
         if (Math.abs(position() - start) > 1) throw Error('Passage drift after scroll');
       }
-      const layer = content.parentElement;
-      const mask = layer.style.getPropertyValue('--aero-transcript-mask');
       const zone = document.querySelector('filter[id^="aero-transcript-blur-"] feImage[result="zone"]');
-      const bottom = parseFloat(mask.split('transparent ').pop());
-      if (!(Math.abs(bottom - sc.scrollTop - sc.clientHeight) < 2) ||
-          Math.abs(Number(zone.getAttribute('y')) - sc.scrollTop) > 1)
-        throw Error('Native scroll lost the glass at zoom ' + zoom);
+      const checkFade = (length = 40) => {
+        const mask = layer.style.getPropertyValue('--aero-transcript-mask');
+        const edge = parseFloat(mask.split('transparent ').pop());
+        const expected = tweaks
+          ? (editor.getBoundingClientRect().top - layer.getBoundingClientRect().top) / zoom
+          : sc.scrollTop + sc.clientHeight;
+        const start = parseFloat(mask.split('black ').pop());
+        if (mask.match(/linear-gradient/g)?.length !== 1 || !(Math.abs(edge - expected) < 1.1) ||
+            !(Math.abs(edge - start - length) < 1.1))
+          throw Error('Misplaced transcript fade at zoom ' + zoom + ' / ' + mask);
+        if (tweaks ? zone.getAttribute('width') !== '0'
+                   : Math.abs(Number(zone.getAttribute('y')) - sc.scrollTop) > 1)
+          throw Error('Unexpected composer blur at zoom ' + zoom);
+      };
+      checkFade();
+      if (getComputedStyle(row).getPropertyValue('--aero-transcript-mask').trim() !== 'none')
+        throw Error('Moving mask inherited by messages');
+      const range = sc.scrollHeight;
+      for (const dy of [90, 100, -110, -80, 14000, -14000]) {
+        sc.scrollTop += dy;
+        await new Promise(requestAnimationFrame);
+        if (Math.abs(position() - start) > 1 || sc.scrollHeight !== range)
+          throw Error('Fast reversal moved the passage or changed the scroll range');
+        const box = sc.getBoundingClientRect();
+        if (!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            ?.closest('[data-turn-key]')) throw Error('Visible turn clipped after a jump');
+        if (!getComputedStyle(layer).filter.includes('aero-transcript-blur-'))
+          throw Error('Scrolling lost the header blur');
+      }
+      if ((getComputedStyle(content).clipPath !== 'none') !== tweaks)
+        throw Error('Unexpected clipping of the blur input');
+      const tail = content.lastElementChild.appendChild(document.createTextNode(''));
+      for (let i = 0; i < 4; i++) {
+        tail.appendData(' word');
+        await new Promise(requestAnimationFrame);
+      }
+      if (Math.abs(position() - start) > 1) throw Error('Streaming moved the passage');
+      checkFade();
+      if (tweaks) {
+        editor.style.height = '150px';
+        editor.style.top = 'calc(100% - 180px)';
+        await settle();
+        checkFade();
+        for (const remaining of [20, 0]) {
+          sc.scrollTop = sc.scrollHeight - sc.clientHeight - remaining;
+          await settle();
+          checkFade(remaining);
+        }
+        editor.style.removeProperty('height');
+        editor.style.removeProperty('top');
+      }
     }
+    // The desktop sidebar reveals its fixed inner column through a moving
+    // viewport. Its page flag changes before the animation finishes.
+    const shell = sc.closest('[data-app-shell-frame]');
+    const rail = shell.querySelector('aside');
+    rail.style.cssText = 'display:flex; min-width:0';
+    rail.innerHTML = '<div style="overflow:hidden"><div style="width:200px;min-width:200px"></div></div>';
+    const resize = async (width, requestedOpen = width > 0) => {
+      shell.dataset.appShellSidebarOpen = String(requestedOpen);
+      shell.dataset.appShellPageSidebar = String(width > 20);
+      rail.style.width = width + 'px';
+      await settle();
+      if (getComputedStyle(layer).display !== (tweaks ? 'grid' : 'flex'))
+        throw Error('Sidebar motion switched transcript layout');
+      return content.getBoundingClientRect().width;
+    };
+    const closed = await resize(0);
+    const opening = await resize(10);
+    const halfway = await resize(104.5);
+    const open = await resize(200);
+    if (tweaks ? Math.max(Math.abs(opening - open), Math.abs(halfway - open)) > 1
+               : !(opening > halfway && halfway > open))
+      throw Error('Unexpected transcript width during expansion');
+    if (layer.hasAttribute('data-aero-sidebar-width')) throw Error('Sidebar sizing survived opening');
+    // The requested state can change before the first animated width.
+    const closing = await resize(200, false);
+    const shrinking = await resize(98.5, false);
+    if (tweaks ? Math.abs(closing - shrinking) > 1 : shrinking <= closing)
+      throw Error('Unexpected transcript width during collapse');
+    if (await resize(10, false) <= shrinking || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Transcript width stayed locked after the page sidebar disappeared');
+    if (await resize(0) !== closed || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Sidebar sizing survived closing');
+    sc.setAttribute('data-thread-native-reading-passage', '');
+    if (await resize(90) <= open || layer.hasAttribute('data-aero-sidebar-width') ||
+        await resize(60, false) <= open || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Changed native passage layout');
+    sc.removeAttribute('data-thread-native-reading-passage');
+    await resize(0);
+    await resize(70);
+    if (await resize(0) !== closed) throw Error('Interrupted expansion changed the chat width');
+    await resize(70);
+    await resize(45, false);
+    if (await resize(200) !== open || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Reopening during collapse changed the chat width');
+    // In a short thread the first row fills the space above the footer spacer.
+    editor.style.position = 'absolute';
+    content.replaceChildren(row);
+    const spacer = layer.appendChild(document.createElement('div'));
+    spacer.style.cssText = 'height:130px; flex-shrink:0; margin-top:auto';
+    await resize(0);
+    const box = spacer.getBoundingClientRect();
+    if (Math.abs(box.top - content.getBoundingClientRect().bottom) > 1 ||
+        Math.abs(box.bottom - sc.getBoundingClientRect().bottom) > 1 || sc.scrollHeight !== sc.clientHeight)
+      throw Error('Short transcript displaced the footer spacer');
+    await resize(200);
+    await resize(70, false);
     document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
-    if (content.parentElement.style.getPropertyValue('--aero-transcript-mask') ||
+    if (layer.style.filter !== 'contrast(1.1)' || layer.style.getPropertyPriority('filter') !== 'important')
+      throw Error('Release lost the original filter');
+    if (getComputedStyle(layer).display !== 'flex' || layer.hasAttribute('data-aero-sidebar-width') ||
+        content.hasAttribute('data-aero-paint-rect') || getComputedStyle(content).clipPath !== 'none' ||
+        layer.style.getPropertyValue('--aero-transcript-mask') ||
         sc.querySelector('[data-aero-fallback-mask]')) throw Error('Native mask survived release');
-  }, { js, version });
+  }, { js, version, tweaks });
 }
 
 async function check(page, nested) {
@@ -345,7 +459,9 @@ async function check(page, nested) {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       await check(page, nested);
-      if (nested) await checkNativeScroll(page);
+      if (nested) {
+        for (const tweaks of [false, true]) await checkNativeScroll(page, tweaks);
+      }
       assert.deepEqual(errors, []);
     }));
     console.log('PASS sidebar collapse and expansion in two pages, sibling and nested composers');
