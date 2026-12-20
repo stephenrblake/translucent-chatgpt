@@ -6,6 +6,8 @@
 // @author          stephenrblake
 // @github          https://github.com/stephenrblake
 // @include         ChatGPT.exe
+// @include         Skydive.exe
+// @compilerOptions -lruntimeobject -lole32 -loleaut32
 // @architecture    amd64
 // @license         MIT
 // ==/WindhawkMod==
@@ -124,6 +126,13 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 - EnablePerformanceTweaks: true
   $name: Enable performance tweaks
   $description: Delay hover controls and pause shimmer during fast scrolling, and remember diagram heights.
+- EnableSkydive: false
+  $name: Enable Translucency in Skydive (experimental)
+  $description: Add glass to the floating bar, task bubbles and taskbar animation, with a blue flower and solid tooltips. Disable the standalone Skydive mod first. Quit and reopen Skydive after saving.
+- SkydiveMinimizeBlur: true
+  $name: Keep Skydive blurred when minimizing (experimental)
+  $description: Apply acrylic to the extra layer used when the bar shrinks toward the taskbar. Quit and reopen Skydive after saving.
+  #! $showIf: {EnableSkydive: true}
 */
 // ==/WindhawkModSettings==
 
@@ -134,6 +143,14 @@ This unofficial mod depends on ChatGPT’s interface. App updates may affect the
 #include <string>
 #include <string_view>
 #include <utility>
+#include <roapi.h>
+#include <winstring.h>
+#undef GetCurrentTime
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Composition.h>
+#include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 
 // The exported V8 entry points use the MS x64 ABI. Local handles are one
 // pointer wide. MaybeLocal return values use the caller's result buffer.
@@ -5601,13 +5618,10 @@ function styleSections() {
     `],
 
     ['aero-shared-settings-shell', String.raw`
-      ${glass}
-        [data-settings-panel] :is([class~="electron:bg-surface"], .absolute.inset-0.bg-surface),
-        ${glass}
-        main[data-aero-settings-shell],
-        ${glass}
-        main[data-aero-settings-shell] :is([class~="electron:bg-surface"],
-        .absolute.inset-0.bg-surface) {
+      ${glass} main[data-aero-settings-shell],
+      ${glass} ${settingsShell} :is([class~="electron:bg-surface"], .absolute.inset-0.bg-surface),
+      /* Fixed footer after the scrolling settings page, including Skydive. */
+      ${glass} ${settingsShell} .scrollbar-stable.overflow-y-auto + .bg-surface.px-panel {
         background-color: transparent !important;
         background-image: none !important;
       }
@@ -7523,19 +7537,403 @@ HMODULE WINAPI LoadLibraryExHook(LPCWSTR path, HANDLE file, DWORD flags) {
     return module;
 }
 
-bool IsChatBrowser() {
+// Skydive is a WinUI process with its own XAML and lifecycle. It never
+// starts the Electron settings channel or hooks the browser.
+namespace skydive {
+using namespace std::literals;
+static bool minimizeBlur;
+
+static decltype(&WindowsCreateString) createString;
+static decltype(&WindowsCreateStringReference) createReference;
+static decltype(&RoActivateInstance) activate;
+
+static size_t LightAlpha(std::wstring_view xml) {
+    constexpr auto field = LR"(x:Key="ComposerFieldFill" Color="#C0FCFCFC")"sv;
+    auto pos = xml.find(field);
+    if (pos == xml.npos || !xml.contains(LR"(x:Key="ComposerMaterial")"))
+        return xml.npos;
+    return pos + field.find(L"#C0") + 1;
+}
+
+enum class Style { none, glass, blossom, tips, flight };
+
+static Style EditSurface(std::wstring_view xml, std::wstring& edited) {
+    auto pos = LightAlpha(xml);
+    if (pos != xml.npos) {
+        edited.assign(xml);
+        edited.replace(pos, 2, L"33");
+        return Style::glass;
+    }
+    if (!xml.contains(LR"(x:Name="Blossom")") ||
+        !xml.contains(LR"(x:Name="FoldBase")")) return Style::none;
+
+    // Pigment and Energy drive both the open petals and folded logo.
+    // Keep the app's transition curves, edge shine and center glyph.
+    edited.assign(xml);
+    auto palette = [&](std::wstring_view key, const WCHAR* const (&colors)[7]) {
+        auto start = edited.find(key);
+        if (start == xml.npos) return false;
+        auto end = edited.find(L"</LinearGradientBrush>", start);
+        if (end == xml.npos) return false;
+        constexpr auto color = LR"(Color="#)"sv;
+        for (auto value : colors) {
+            auto stop = edited.find(color, start);
+            if (stop >= end) return false;
+            start = stop + color.size();
+            if (start + 6 >= end || edited[start+6] != L'"') return false;
+            edited.replace(start, 6, value);
+            start += 6;
+        }
+        return edited.find(color, start) >= end;
+    };
+    if (!palette(LR"(x:Key="PigmentFill")",
+                 {L"B3F6FF",L"53D7FF",L"1EB5FF",L"1592FF",L"0655ED",L"187AFF",L"6ADFFF"}) ||
+        !palette(LR"(x:Key="EnergyFill")",
+                 {L"E4FFFF",L"90F7FF",L"55E7FF",L"24C8FF",L"0085FF",L"20AFFF",L"91F6FF"}))
+        return Style::none;
+    auto begin = edited.find(LR"(x:Name="Blossom")");
+    auto end = edited.find(LR"(x:Name="DockedCursor")", begin);
+    if (end == xml.npos) return Style::none;
+    constexpr auto base = LR"(Fill="#DDE4EE")"sv;
+    while ((begin = edited.find(base, begin)) < end) {
+        edited.replace(begin, base.size(), LR"(Fill="#258DFF")");
+        begin += base.size();
+    }
+    return Style::blossom;
+}
+
+// Set the fill on the ToolTip itself so its template owns the only frame and padding.
+// Keep named TextBlocks intact: Skydive updates their text at run time.
+static bool BackTips(std::wstring& x) {
+    constexpr auto open = L"<ToolTipService.ToolTip>"sv;
+    constexpr auto close = L"</ToolTipService.ToolTip>"sv;
+    constexpr auto attr = LR"(ToolTipService.ToolTip=")"sv;
+    constexpr auto tipControl = LR"(<ToolTip Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">)"sv;
+    bool changed = false;
+    size_t i = 0;
+    while ((i = x.find(open,i)) != x.npos) {
+        i += open.size();
+        auto end = x.find(close,i);
+        if (end == x.npos) break;
+        if (x.compare(i,10,L"<TextBlock") == 0) {
+            x.insert(end,L"</ToolTip>");
+            x.insert(i,tipControl);
+            changed = true;
+        }
+    }
+    // Convert literal attached properties on buttons into equivalent content.
+    i = 0;
+    while ((i = x.find(attr,i)) != x.npos) {
+        auto start = x.rfind(L'<',i);
+        auto value = i + attr.size();
+        auto quote = x.find(L'"',value);
+        auto end = x.find(L'>',quote);
+        i = value;
+        if (start == x.npos || quote == x.npos || end == x.npos ||
+            value == quote || x[value] == L'{' || x.find(L'>',start) != end) continue;
+        auto tag = x.substr(start+1,x.find_first_of(L" \r\n\t",start)-start-1);
+        if (tag != L"Button" && tag != L"AppBarButton" && tag != L"ToggleButton") continue;
+        auto content = std::wstring(open) + std::wstring(tipControl) + L"<TextBlock Text=\"" +
+            x.substr(value,quote-value) + L"\" TextWrapping=\"Wrap\"/></ToolTip>" + std::wstring(close);
+        if (x[end-1] == L'/')
+            x.replace(end-1,2,L">" + content + L"</" + tag + L">");
+        else
+            x.insert(end+1,content);
+        i = value - attr.size();
+        x.erase(i,quote+1-i);
+        changed = true;
+    }
+    return changed;
+}
+
+namespace mx = winrt::Microsoft::UI::Xaml;
+namespace sb = winrt::Microsoft::UI::Composition::SystemBackdrops;
+using Target = winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop;
+using Connect = HRESULT (WINAPI*)(void*,void*,void*);
+using Add = HRESULT (WINAPI*)(void*,void*,bool*);
+static Connect connectNative;
+static Add addNative;
+struct Launch {
+    void *backdrop, *target, *root;
+};
+static thread_local Launch* connecting;
+static std::atomic<bool> armed{}, stopping{};
+static SRWLOCK setupLock = SRWLOCK_INIT;
+
+template<typename T>
+static T Copy(void* raw) {
+    T value{nullptr};
+    winrt::copy_from_abi(value, raw);
+    return value;
+}
+
+static bool OwnsLaunch(mx::DependencyObject const& node, int depth = 0) {
+    if (!node || depth > 12) return false;
+    if (auto element = node.try_as<mx::FrameworkElement>()) {
+        if (element.Name() == L"SkydiveFlightGlass" ||
+            element.FindName(L"SkydiveFlightGlass")) {
+            return true;
+        }
+    }
+    using Tree = mx::Media::VisualTreeHelper;
+    for (int i=0, n=Tree::GetChildrenCount(node); i<n; ++i)
+        if (OwnsLaunch(Tree::GetChild(node,i),depth+1)) return true;
+    return false;
+}
+static HRESULT WINAPI ConnectHook(void* self, void* target, void* root) {
+    bool ours = false;
+    if (!stopping && root && armed) try {
+        ours = OwnsLaunch(Copy<mx::XamlRoot>(root).Content());
+    } catch (...) {}
+    auto prior = connecting;
+    Launch launch{self,target,root};
+    connecting = ours ? &launch : nullptr;
+    auto hr = connectNative(self,target,root);
+    connecting = prior;
+    return hr;
+}
+static HRESULT WINAPI AddHook(void* self, void* target, bool* ok) {
+    auto scope = connecting;
+    if (!stopping && scope && scope->target == target) try {
+        auto controller = Copy<sb::ISystemBackdropControllerWithTargets>(self);
+        auto acrylic = controller.as<sb::IDesktopAcrylicController>();
+        auto backdrop = Copy<mx::Media::ISystemBackdropOverrides>(scope->backdrop)
+                            .as<mx::Media::ISystemBackdrop>();
+        auto config = backdrop.GetDefaultSystemBackdropConfiguration(
+            Copy<Target>(target),Copy<mx::XamlRoot>(scope->root));
+        if (config && !config.IsHighContrast()) {
+            // The moving artwork never takes focus. Configure its native
+            // acrylic before connecting the first visual, not after a timer.
+            config.IsInputActive(true);
+            controller.SetSystemBackdropConfiguration(config);
+            acrylic.TintOpacity(acrylic.TintOpacity() * 0.25f);
+            acrylic.LuminosityOpacity(acrylic.LuminosityOpacity() * 0.25f);
+        }
+    } catch (...) {}
+    return addNative(self,target,ok);
+}
+
+static bool ArmFlight() {
+    if (armed || stopping) return armed && !stopping;
+    if (!TryAcquireSRWLockExclusive(&setupLock)) return false;
+    if (!armed && !stopping && !connectNative && !addNative) try {
+        auto backdrop = mx::Media::DesktopAcrylicBackdrop().as<mx::Media::ISystemBackdropOverrides>();
+        sb::DesktopAcrylicController probe;
+        auto controller = probe.as<sb::ISystemBackdropControllerWithTargets>();
+        // First ISystemBackdropOverrides method and second controller method.
+        auto connect = (*reinterpret_cast<void***>(winrt::get_abi(backdrop)))[6];
+        auto add = (*reinterpret_cast<void***>(winrt::get_abi(controller)))[7];
+        probe.Close();
+        if (Wh_SetFunctionHook(connect,(void*)ConnectHook,(void**)&connectNative) &&
+            Wh_SetFunctionHook(add,(void*)AddHook,(void**)&addNative) &&
+            Wh_ApplyHookOperations()) armed = true;
+    } catch (...) {}
+    ReleaseSRWLockExclusive(&setupLock);
+    return armed && !stopping;
+}
+void BeforeUninit() {
+    stopping = true;
+    AcquireSRWLockExclusive(&setupLock);
+    ReleaseSRWLockExclusive(&setupLock);
+}
+
+// The placement visual needs its own radius in addition to the
+// animated corner grids. Copy it from the plate being replaced.
+static bool AllowFlightGlass() {
+    HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW),0,nullptr};
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0) ||
+        (contrast.dwFlags & HCF_HIGHCONTRASTON)) return false;
+    DWORD enabled = 0, size = sizeof(enabled);
+    return RegGetValueW(HKEY_CURRENT_USER,
+        LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)",
+        L"EnableTransparency", RRF_RT_REG_DWORD,nullptr,&enabled,&size) == ERROR_SUCCESS && enabled;
+}
+
+static bool FlightGlass(std::wstring_view xml, std::wstring& edited) {
+    constexpr auto solid = LR"(<Border Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"/>)"sv;
+    auto at = xml.find(solid);
+    if (at == xml.npos || xml.find(L"<Grid Name=\"Glass\"") >= at ||
+        xml.find(L"<Grid Name=\"BottomLeft\"") >= at ||
+        xml.find(L"<Grid Name=\"Caption\"",at) == xml.npos ||
+        !xml.contains(L"<Image Name=\"Icon\"") || !AllowFlightGlass()) return false;
+    // Each outline tile moves with one corner. A single backdrop in the
+    // nested fill grids is larger than the visible animation and gets cut
+    // square. Give each clipped outline its own matching acrylic instead.
+    constexpr auto tile = LR"(<Grid Name="Tile)"sv;
+    constexpr auto rim = LR"(<Border CornerRadius=")"sv;
+    auto limit = xml.find(L"<Grid Name=\"Caption\"",at);
+    auto next = xml.find(tile,at);
+    if (next >= limit) return false;
+    std::wstring result(xml.substr(0,at));
+    result += L"<Border/>";
+    size_t cursor = at + solid.size();
+    int count = 0;
+    while (next < limit) {
+        auto start = next;
+        next = (std::min)(limit,xml.find(tile,start+tile.size()));
+        auto clip = xml.find(L"</Grid.Clip>",start);
+        auto shadow = xml.find(L"<Grid Name=\"Shadow",start);
+        auto edge = xml.find(rim,shadow);
+        if (clip >= shadow || shadow >= edge || edge >= next) return false;
+        auto radius = edge + rim.size();
+        auto end = xml.find(L'"',radius);
+        if (end >= next || end == radius || xml.find(L"FlyoutBorderThemeBrush",end) >= next)
+            return false;
+        result.append(xml.substr(cursor,edge-cursor));
+        result += L"<SystemBackdropElement ";
+        if (!count) result += L"Name=\"SkydiveFlightGlass\" ";
+        result += L"CornerRadius=\"";
+        result.append(xml.substr(radius,end-radius));
+        result += LR"(" UseLayoutRounding="False" IsHitTestVisible="False">
+          <SystemBackdropElement.SystemBackdrop>
+            <DesktopAcrylicBackdrop/>
+          </SystemBackdropElement.SystemBackdrop>
+        </SystemBackdropElement>)";
+        cursor = edge;
+        ++count;
+    }
+    if (!count || !ArmFlight()) return false;
+    // The caption is a sibling of the nine moving tiles and has its own radius.
+    // Retain the host's animated opacity; give its plate the same native material.
+    constexpr auto captionFill = LR"(<Border Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}" Opacity="0.72")"sv;
+    auto plate = xml.find(captionFill,limit);
+    auto icon = xml.find(L"<Image Name=\"Icon\"",limit);
+    if (minimizeBlur && plate < icon) {
+        auto corner=xml.find(L"CornerRadius=\"",plate);
+        auto end=xml.find(L"/>",plate);
+        if (corner<end && end<icon) {
+            result.append(xml.substr(cursor,plate-cursor));
+            result += L"<SystemBackdropElement Name=\"SkydiveFlightCaption\" IsHitTestVisible=\"False\" ";
+            result.append(xml.substr(corner,end-corner));
+            result += LR"(><SystemBackdropElement.SystemBackdrop><DesktopAcrylicBackdrop/></SystemBackdropElement.SystemBackdrop></SystemBackdropElement>)";
+            cursor=end+2;
+        }
+    }
+
+    result.append(xml.substr(cursor));
+    edited.swap(result);
+    return true;
+}
+static Style Edit(std::wstring_view xml, std::wstring& edited) {
+    if (FlightGlass(xml,edited)) return Style::flight;
+    auto style = EditSurface(xml,edited);
+    if (!xml.contains(L"ToolTipService.ToolTip") || !xml.contains(L"xmlns=")) return style;
+    if (style == Style::none) edited.assign(xml);
+    if (BackTips(edited) && style == Style::none) return Style::tips;
+    return style;
+}
+// Reference HSTRINGs borrow their buffers. Retain bounded immutable copies per
+// style for the host lifetime, including across a Windhawk unload.
+struct Dictionary {
+    UINT32 length;
+    WCHAR* text() { return reinterpret_cast<WCHAR*>(this + 1); }
+};
+static std::atomic<Dictionary*> buffers[15]{};
+static const WCHAR* Retain(Style style, std::wstring_view xml) {
+    const int first = style == Style::glass ? 0 : style == Style::blossom ? 1 : style == Style::flight ? 2 : 3;
+    const int last = first < 3 ? first+1 : 15;
+    for (int index = first; index < last; ++index) {
+        auto& slot = buffers[index];
+        auto cached = slot.load();
+        if (!cached) {
+            auto heap = GetProcessHeap();
+            auto copy = static_cast<Dictionary*>(HeapAlloc(heap, 0,
+                sizeof(Dictionary) + (xml.size()+1)*sizeof(WCHAR)));
+            if (!copy) return nullptr;
+            copy->length = static_cast<UINT32>(xml.size());
+            auto p = copy->text();
+            xml.copy(p, xml.size());
+            p[xml.size()] = 0;
+            if (slot.compare_exchange_strong(cached, copy)) return p;
+            HeapFree(heap, 0, copy);
+        }
+        std::wstring_view prior(cached->text(), cached->length);
+        if (prior == xml) return prior.data();
+    }
+    return nullptr;
+}
+
+template<class Make>
+static HRESULT WithStyle(PCWSTR data, UINT32 length, bool borrowed, Make make) {
+    if (data && length >= 64 && length <= 1024*1024) {
+        try {
+            std::wstring edited;
+            auto style = Edit({data,length}, edited);
+            if (style != Style::none && edited.size() <= UINT32_MAX) {
+                auto p = borrowed ? Retain(style,edited) : edited.data();
+                if (p) {
+                    auto hr = make(p, static_cast<UINT32>(edited.size()));
+                    if (SUCCEEDED(hr)) return hr;
+                }
+            }
+        } catch (...) {}
+    }
+    return make(data, length);
+}
+static HRESULT WINAPI CreateStringHook(PCNZWCH data, UINT32 length, HSTRING* out) {
+    return WithStyle(data,length,false,[&](PCWSTR p, UINT32 n){return createString(p,n,out);});
+}
+static HRESULT WINAPI CreateReferenceHook(PCWSTR data, UINT32 length,
+                                          HSTRING_HEADER* header, HSTRING* out) {
+    return WithStyle(data,length,true,[&](PCWSTR p, UINT32 n){return createReference(p,n,header,out);});
+}
+// WinUI 3 IDesktopAcrylicController ABI.
+constexpr GUID iidAcrylic{0x7C20A6AF,0x8EB3,0x5F08,{0xBD,0xFC,0x6D,0x35,0xE3,0x5D,0xFE,0x45}}; struct Acrylic : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_FallbackColor(UINT32*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FallbackColor(UINT32) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_LuminosityOpacity(float*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_LuminosityOpacity(float) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TintColor(UINT32*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TintColor(UINT32) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TintOpacity(float*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TintOpacity(float) = 0;
+};
+static HRESULT WINAPI ActivateHook(HSTRING name, IInspectable** result) {
+    auto hr = activate(name, result);
+    if (FAILED(hr) || !result || !*result || !name) return hr;
+    UINT32 n;
+    auto p = WindowsGetStringRawBuffer(name, &n);
+    if (std::wstring_view(p,n) == L"Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController"sv) {
+        Acrylic* a = nullptr;
+        if (SUCCEEDED((*result)->QueryInterface(iidAcrylic, (void**)&a))) {
+            float tint, lum;
+            if (SUCCEEDED(a->get_TintOpacity(&tint)) && SUCCEEDED(a->get_LuminosityOpacity(&lum))) {
+                if (SUCCEEDED(a->put_TintOpacity(tint * 0.25f))) {
+                    a->put_LuminosityOpacity(lum * 0.25f);
+                }
+            }
+            a->Release();
+        }
+    }
+    return hr;
+}
+BOOL Init() {
+    minimizeBlur = Wh_GetIntSetting(L"SkydiveMinimizeBlur") != 0;
+    return Wh_SetFunctionHook((void*)WindowsCreateStringReference, (void*)CreateReferenceHook, (void**)&createReference) &&
+           Wh_SetFunctionHook((void*)WindowsCreateString, (void*)CreateStringHook, (void**)&createString) &&
+           Wh_SetFunctionHook((void*)RoActivateInstance, (void*)ActivateHook, (void**)&activate);
+}
+}  // namespace skydive
+
+enum class Host { other, browser, skydive };
+static Host host = Host::other;
+
+static Host IdentifyHost(std::wstring_view exe, std::wstring_view command) {
+    if (exe.find(L"\\WindowsApps\\OpenAI.Codex_") == exe.npos)
+        return Host::other;
+    if (exe.ends_with(L"__2p2nqsd0c76g0\\app\\resources\\skydive\\Skydive.exe"))
+        return Host::skydive;
+    if (exe.ends_with(L"__2p2nqsd0c76g0\\app\\ChatGPT.exe") &&
+        command.find(L" --type=") == command.npos)
+        return Host::browser;
+    return Host::other;
+}
+
+static Host CurrentHost() {
     wchar_t path[32768];
     DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-    if (!length || length == ARRAYSIZE(path))
-        return false;
-
-    const std::wstring_view exe(path, length);
-    if (exe.find(L"\\WindowsApps\\OpenAI.Codex_") == std::wstring_view::npos ||
-        !exe.ends_with(L"__2p2nqsd0c76g0\\app\\ChatGPT.exe")) {
-        return false;
-    }
-    const std::wstring_view command(GetCommandLineW());
-    return command.find(L" --type=") == command.npos;
+    if (!length || length == ARRAYSIZE(path)) return Host::other;
+    return IdentifyHost({path, length}, GetCommandLineW());
 }
 
 bool InitializeHook() {
@@ -7558,13 +7956,17 @@ bool InitializeHook() {
 }
 
 BOOL Wh_ModInit() {
-    if (!IsChatBrowser()) return FALSE;
+    host = CurrentHost();
+    if (host == Host::skydive)
+        return Wh_GetIntSetting(L"EnableSkydive") && skydive::Init();
+    if (host != Host::browser) return FALSE;
     if (OpenChannel() && InitializeHook()) return TRUE;
     CloseChannel();
     return FALSE;
 }
 
 void Wh_ModAfterInit() {
+    if (host != Host::browser) return;
     g_worker = CreateThread(nullptr, 0, SendSettings, nullptr, 0, nullptr);
     if (!g_worker) Wh_Log(L"Could not start settings delivery");
     if (auto chrome = GetModuleHandleW(L"chrome.dll")) {
@@ -7574,10 +7976,16 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (host != Host::browser) return;
     SetEvent(g_changed);
 }
 
 void Wh_ModBeforeUninit() {
+    if (host == Host::skydive) {
+        skydive::BeforeUninit();
+        return;
+    }
+    if (host != Host::browser) return;
     g_stopping.store(true);
     SetEvent(g_stop);
     AcquireSRWLockExclusive(&g_installLock);
@@ -7586,5 +7994,6 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (host != Host::browser) return;
     CloseChannel();
 }

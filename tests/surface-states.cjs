@@ -25,6 +25,14 @@ async function check(page, dark, scale, opaque) {
     </style><div data-app-shell-frame>
     <main data-app-shell-main-surface>
       <div data-settings-panel>
+        <div data-settings-search-root>
+          <div class="flex-1 scrollbar-stable overflow-y-auto">
+            <div id="card" class="bg-surface px-panel">Card</div>
+          </div>
+          <div id="footer" class="flex flex-wrap items-center justify-end gap-2 bg-surface px-panel py-3">
+            <div class="mx-auto w-full max-w-3xl"><div class="bg-surface" id="control">Control</div></div>
+          </div>
+        </div>
         <section><div>Plan</div><div><div id="plan" class="rounded-2xl ring-inset bg-surface">
           <progress max="100"></progress></div></div></section>
         <section><div data-settings-search-entry="usage-limit-resets"></div>
@@ -67,6 +75,9 @@ async function check(page, dark, scale, opaque) {
   }
   await settle();
   await tint('#plan',.5);
+  await tint('#footer',0);
+  await tint('#control',1);
+  await tint('#card',1);
   await tint('#resets',0);
   await tint('#theme',.35);
   await tint('#theme span',1);
@@ -133,6 +144,7 @@ async function check(page, dark, scale, opaque) {
   await settle();
   assert.deepEqual(await activeSheets(), ['aero-dot-controls','aero-guide-callout-glass']);
   await tint('#guide',.2);
+  await tint('#footer',1);
   assert.equal(await page.locator('[data-control-group]').evaluate(e => getComputedStyle(e).boxShadow),'none');
   await page.evaluate(() => {
     document.querySelector('#guide').remove();
