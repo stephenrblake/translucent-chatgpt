@@ -17,7 +17,9 @@ Adjustable glass transparency throughout the ChatGPT app for Windows. Works best
 
 **Live settings (experimental).** Saving in Windhawk updates open ChatGPT windows. A suspended window may catch up when you return to it.
 
-**Upgrading from 1.0.** Your saved custom transparency carries over automatically. Leave either opacity slider at **-1** to keep its 1.0 value. To set a new opacity, choose **0** (no tint) through **100** (fully opaque). For example, 80% transparency equals 20% opacity.
+**Custom settings.** Leave opacity at **-1** to use the saved transparency shown below it, including any value from 1.0. Set opacity from **0** (no tint) to **100** (fully opaque) to override it. Returning to **-1** restores the saved value. For example, 80% transparency gives 20% opacity.
+
+Older Windhawk versions always show all four fields. Each saved transparency applies only in **Custom** mode when its matching opacity is **-1**.
 
 ## Options
 
@@ -29,8 +31,18 @@ On a new installation, **-1** in **Custom** mode gives the sidebar and top bar 1
 - **Increase scrollbar size** (on) adds 4 pixels to the scrollbar width or height. Turn off both scrollbar options for the original scrollbars.
 - **Increase interface text size** (off) enlarges the wordmark, conversation titles and menu labels, and emphasizes headings. Message text keeps its original size.
 - **Use opaque context menus** (off) gives right-click menus, three-dot menus, toolbar menus and their submenus a solid background. It also makes sidebar previews and the model picker opaque.
+- **Use translucent notification popups** (on) blurs the content behind brief notifications and removes their borders. Turn it off to restore ChatGPT’s original styling and dismissal animations.
 - **Use iMessage-style Dot chat** (off) centers Dot’s avatar and name in a taller header above the conversation, even when the right panel is open.
 - **Enable performance tweaks** (on) delays hover controls and pauses loading shimmer during fast scrolling. It also remembers the heights of completed Mermaid diagrams in this window.
+
+## Skydive (experimental)
+
+Skydive is ChatGPT’s floating bar and task bubbles. The mod runs in the separate `Skydive.exe` process only when you opt in.
+
+- **Enable translucency in Skydive** (off) adds glass to the bar, task bubbles and taskbar animation. It also makes the flower blue and gives tooltips a solid background.
+- **Keep Skydive blurred when minimizing** (on) adds blur to the caption as the bar shrinks toward the taskbar.
+
+Quit and reopen Skydive after enabling the feature. Turning it off stops styling new surfaces. Restart Skydive to refresh existing ones.
 
 ## Other interface changes
 

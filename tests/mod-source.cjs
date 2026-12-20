@@ -21,7 +21,7 @@ function embedded(tag) {
   return section(start, ')' + tag + '"').slice(start.length);
 }
 
-function runNative(code) {
+function runNative(code, cases = [[]]) {
   const compiler = process.env.CXX ||
     path.join(process.env.ProgramFiles, 'Windhawk', 'Compiler', 'bin', 'clang++.exe');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'translucent-test-'));
@@ -29,7 +29,8 @@ function runNative(code) {
     fs.writeFileSync(path.join(dir, 'test.cpp'), code);
     execFileSync(compiler, ['--config=x86_64-w64-windows-gnu.cfg', '-std=c++23', '-static',
       'test.cpp', '-o', 'test.exe'], { cwd: dir, stdio: 'inherit' });
-    execFileSync(path.join(dir, 'test.exe'), [], { stdio: 'inherit' });
+    for (const args of cases)
+      execFileSync(path.join(dir, 'test.exe'), args, { stdio: 'inherit' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

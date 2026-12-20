@@ -6,6 +6,10 @@ const { source, section, runNative } = require('./mod-source.cjs');
 const preset = source.match(/^- Transparency: (\w+)$/m)[1];
 assert.equal(preset, 'balanced');
 assert.match(source, /^- TranslucentNotificationPopups: true$/m);
+for (const pane of ['Chrome', 'Chat']) {
+  const saved = section('- ' + pane + 'Transparency:', '\n- ');
+  assert(saved.includes('$showIf: {Transparency: custom, ' + pane + 'Opacity: -1}'));
+}
 const reader = section('int ReadOpacity(', 'bool RunInContext(');
 assert(reader.includes('std::string ReadSettings()'));
 const defaults = ['ChromeOpacity', 'ChatOpacity', 'ChromeTransparency', 'ChatTransparency']
@@ -23,7 +27,14 @@ runNative(`
 using PCWSTR = const wchar_t*;
 std::map<std::wstring, int> values = { ${defaults.join(', ')} };
 PCWSTR mode = L"${preset}";
-int Wh_GetIntSetting(PCWSTR key) { return values[key]; }
+int Wh_GetIntSetting(PCWSTR key) {
+    const std::wstring_view name(key);
+    if (name.starts_with(L"Chrome") || name.starts_with(L"Chat"))
+        assert(std::wstring_view(mode) == L"custom");
+    if (name == L"ChromeTransparency") assert(values[L"ChromeOpacity"] == -1);
+    if (name == L"ChatTransparency") assert(values[L"ChatOpacity"] == -1);
+    return values[key];
+}
 namespace WindhawkUtils {
 struct StringSetting {
     static StringSetting make(PCWSTR) { return {}; }
@@ -59,6 +70,12 @@ int main() {
     values[L"ChromeOpacity"] = 36;
     values[L"ChatOpacity"] = 42;
     check(36, 42);
+    mode = L"low";
+    assert(ReadSettings().starts_with("test/low/"));
+    mode = L"custom";
+    check(36, 42);
+    values[L"ChromeOpacity"] = values[L"ChatOpacity"] = -1;
+    check(19, 73);
 }
 `);
 console.log('PASS fresh install, 1.0 tint inheritance and independent 1.1 overrides');

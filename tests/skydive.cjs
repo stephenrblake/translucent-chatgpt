@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { source, section, runNative } = require('./mod-source.cjs');
 assert.match(source, /^- EnableSkydive: false$/m);
 assert.match(source, /^- SkydiveMinimizeBlur: true$/m);
-assert.match(source, /^ {2}\$name: Enable Translucency in Skydive \(experimental\)$/m);
+assert.match(source, /^ {2}\$name: Enable translucency in Skydive \(experimental\)$/m);
 const minimizeSetting = section('- SkydiveMinimizeBlur:', '*/');
 assert.match(minimizeSetting, /^ {2}\$name: Keep Skydive blurred when minimizing \(experimental\)$/m);
 assert.match(minimizeSetting, /^ {2}#! \$showIf: \{EnableSkydive: true\}$/m);
@@ -11,6 +11,7 @@ assert.match(source, /^\/\/ @include +Skydive\.exe$/m);
 
 runNative(String.raw`
 #include <windows.h>
+#include <atomic>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -35,16 +36,31 @@ int Wh_GetIntSetting(std::wstring_view name) {
     assert(name == L"SkydiveMinimizeBlur");
     return minimize;
 }
+namespace WindhawkUtils {
+bool RecordHook() { ++hooks; return true; }
+}
 namespace skydive {
-bool minimizeBlur;
-#define Wh_SetFunctionHook(...) (++hooks, TRUE)
-${section('BOOL Init() {', '}  // namespace skydive')}
-#undef Wh_SetFunctionHook
+${section('static std::atomic<bool> enabled', 'static decltype(&WindowsCreateString)')}
+${section('enum class Style {', 'static Style EditSurface(')}
+int scans;
+Style Edit(std::wstring_view xml, std::wstring& edited) {
+    ++scans;
+    edited.assign(xml);
+    edited += L" styled";
+    return Style::flight;
+}
+${section('struct Dictionary {', 'static HRESULT WINAPI CreateStringHook(')}
+#define SetFunctionHook(...) RecordHook()
+${section('void SettingsChanged() {', '}  // namespace skydive')}
+#undef SetFunctionHook
 }
 ${section('BOOL Wh_ModInit() {', 'void Wh_ModAfterInit()')}
 ${section('void Wh_ModUninit() {', '\n}')}
 }
 int main() {
+    assert(!skydive::LooksLikeXaml(L"ordinary text <Button/>"));
+    assert(!skydive::LooksLikeXaml(L" \t\r\n"));
+    assert(skydive::LooksLikeXaml(L"\uFEFF \t\n<Grid/>"));
     std::wstring app = LR"(C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0\app\)";
     auto sky = app + LR"(resources\skydive\Skydive.exe)";
     auto chat = app + L"ChatGPT.exe";
@@ -65,6 +81,33 @@ int main() {
         Wh_ModUninit();
         assert(!channels && !closes);
     }
+    const std::wstring xaml = L"<Grid>" + std::wstring(100, L' ') + L"</Grid>";
+    const WCHAR* borrowed = nullptr;
+    auto render = [&](const std::wstring& text) {
+        skydive::WithStyle(text.data(), text.size(), true, [&](PCWSTR p, UINT32) {
+            borrowed = p;
+            return S_OK;
+        });
+    };
+    render(std::wstring(100, L'x'));
+    assert(!skydive::scans);
+    render(xaml);
+    const auto original = borrowed;
+    assert(std::wstring_view(original).ends_with(L" styled"));
+    enabled = false;
+    skydive::SettingsChanged();
+    assert(!skydive::enabled);
+    render(xaml);
+    assert(borrowed == xaml.data() && skydive::scans == 1);
+    enabled = true;
+    minimize = false;
+    skydive::SettingsChanged();
+    assert(skydive::enabled && !skydive::minimizeBlur && hooks == 3);
+    render(xaml);
+    assert(borrowed == original);
+    render(xaml + L" ");
+    assert(borrowed != original && std::wstring_view(borrowed).ends_with(L" styled"));
+    assert(std::wstring_view(original) == xaml + L" styled");
     requested = Host::browser;
     hooks = settings = 0;
     assert(Wh_ModInit() && channels == 1 && !hooks && !settings);
