@@ -12,8 +12,13 @@ async function check(page, theme, zoom) {
     <style>
       :root {color-scheme:${theme}; --color-surface:Canvas}
       body {margin:0;zoom:${zoom}}
-      #root {position:relative;width:640px;height:250px}
-      [data-app-shell-surface-backing] {position:absolute;inset:0}
+      #root {position:relative;isolation:isolate;width:640px;height:250px}
+      [data-app-shell-surface-backing] {position:absolute;inset:0;pointer-events:none}
+      [data-app-shell-surface-backing]::before, [data-app-shell-surface-backing]::after {
+        content:"";position:absolute;inset:0;border-radius:inherit
+      }
+      [data-app-shell-surface-backing]::before {z-index:-1;background:var(--color-surface)}
+      [data-app-shell-surface-backing]::after {z-index:45;outline:1px solid CanvasText}
       main {position:relative;display:flex}
       main > *, #tabs {width:320px;height:250px}
       #tabs {background:var(--app-shell-panel-background,var(--color-surface))}
@@ -34,8 +39,11 @@ async function check(page, theme, zoom) {
       </main>
     </div>`);
   const native = await page.locator('#tabs').evaluate(el => getComputedStyle(el).backgroundColor);
+  const backing = page.locator('[data-app-shell-surface-backing]');
+  const fill = () => backing.evaluate(el => getComputedStyle(el, '::before').backgroundColor);
+  assert.equal(await fill(), native);
   for (const [mode, edge, body] of [['balanced',10,50], ['low',30,92], ['full',0,0],
-    ['custom',61,68], ['custom',75,25], ['custom',0,100]]) {
+    ['custom',17,68], ['custom',61,68], ['custom',75,25], ['custom',0,100]]) {
     await page.evaluate(({js, mode, edge, body}) => {
       const apply = new Function('aeroSettings', 'windowSignature', 'location', js);
       const settings = [mode, edge, body, true,true,true,true,true,false,true,true];
@@ -80,6 +88,7 @@ async function check(page, theme, zoom) {
     }, {src:'data:image/png;base64,' + bytes.toString('base64'),zoom});
     assert.equal(alpha[0], alpha[1], mode);
     assert(Math.abs(alpha[0] - body * 2.55) <= 2, mode + ' alpha ' + alpha);
+    assert.equal(await backing.evaluate(el => getComputedStyle(el, '::after').outlineStyle), 'solid');
   }
   const settle = () => page.evaluate(async () => {
     for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
@@ -146,6 +155,7 @@ async function check(page, theme, zoom) {
   }
   await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
   assert.equal(await page.locator('#tabs').evaluate(el => getComputedStyle(el).backgroundColor), native);
+  assert.equal(await fill(), native);
 }
 
 (async () => {

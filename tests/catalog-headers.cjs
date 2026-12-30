@@ -4,7 +4,7 @@ const checkBand = require('./check-header-band.cjs');
 const { chromium } = require('playwright');
 const { js } = require('./mod-source.cjs');
 
-async function check(page, dark, scale, opaque) {
+async function check(page, dark, scale, opaque, grid) {
   const surface = dark ? 'black' : 'white';
   const trigger = 'class="justify-between bg-surface border-default" aria-haspopup="menu"';
   await page.setContent(`<!doctype html>
@@ -25,7 +25,7 @@ async function check(page, dark, scale, opaque) {
     </style>
     <div id="root" data-app-shell-frame data-app-shell-page-surface="true">
     <div data-app-shell-surface-backing></div><main data-app-shell-main-surface>
-      <div class="@container/skills-grid" style="display:flex;flex-direction:column;overflow:hidden"><div style="display:flex;flex-direction:column;overflow:clip">
+      <div class="@container/${grid}" style="display:flex;flex-direction:column;overflow:hidden"><div style="display:flex;flex-direction:column;overflow:clip">
         <div id="scroll" data-app-shell-inline-page-header><div>
           <div data-sticky data-expand-search><button>Search</button></div>
           <div id="results"></div>
@@ -38,11 +38,12 @@ async function check(page, dark, scale, opaque) {
       </div>
       <button id="outside" ${trigger}>Outside</button>
     </main></div>`);
-  await page.evaluate(({js, opaque}) => {
+  const apply = () => page.evaluate(({js, opaque}) => {
     const install = new Function('aeroSettings', 'windowSignature', 'location', js);
     const opts = ['balanced', 10, 50, false, false, true, true, false, opaque, false, false];
     install(opts, 'test/' + opts.join('/'), { origin: 'app://-', pathname: '/index.html' });
   }, { js, opaque });
+  await apply();
   const style = (selector, key = 'backgroundColor') =>
     page.locator(selector).evaluate((el, key) => getComputedStyle(el)[key], key);
   const alpha = selector => page.locator(selector).evaluate(el => {
@@ -126,6 +127,15 @@ async function check(page, dark, scale, opaque) {
   assert.equal(await page.locator('[data-aero-direct-header-blur]').count(), 0);
   assert.equal(await page.locator('[data-aero-page-band]').count(), 0);
   assert.equal(await page.locator('[data-aero-space-outer-clip]').count(), 0);
+  // A page with the same sticky layout but no catalog search keeps its fill.
+  await page.locator('[data-sticky]').evaluate(el => el.removeAttribute('data-expand-search'));
+  await apply();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await alpha('#preview'), 89);
+  assert.equal(await page.locator('[data-aero-space-sticky-header]').count(), 0);
+  assert.equal(await page.locator('[data-sticky]').evaluate(el => getComputedStyle(el, '::before').backgroundColor),
+    dark ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)');
+  await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
 }
 
 (async () => {
@@ -133,7 +143,8 @@ async function check(page, dark, scale, opaque) {
   try {
     const page = await browser.newPage();
     for (const dark of [false, true]) for (const opaque of [false, true])
-      await check(page, dark, opaque ? 1.25 : 1, opaque);
+      await check(page, dark, opaque ? 1.25 : 1, opaque, 'page-grid');
+    await check(page, false, 1, false, 'skills-grid');
     console.log('PASS catalog overlap, resize, zoom, Appearance dropdowns and cleanup');
   } finally {
     await browser.close();

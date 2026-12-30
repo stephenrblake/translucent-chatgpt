@@ -72,12 +72,15 @@ async function checkNativeScroll(page, tweaks) {
       await settle();
       const position = () => row.getBoundingClientRect().top / zoom + sc.scrollTop;
       const start = position();
+      const initialClip = content.getAttribute('data-aero-paint-rect');
       for (const dy of [13, 19, -25, -10]) {
         // ChatGPT reads the passage in the same task as its scroll correction.
         sc.scrollTop += dy;
         if (Math.abs(position() - start) > 1) throw Error('Stale passage position');
         await settle();
         if (Math.abs(position() - start) > 1) throw Error('Passage drift after scroll');
+        if (content.getAttribute('data-aero-paint-rect') !== initialClip)
+          throw Error('Repainted the input clip on a small scroll');
       }
       const zone = document.querySelector('filter[id^="aero-transcript-blur-"] feImage[result="zone"]');
       const checkFade = (length = 40) => {
@@ -115,6 +118,13 @@ async function checkNativeScroll(page, tweaks) {
         if (Math.abs(position() - start) > 1 || sc.scrollHeight !== range)
           throw Error('Fast reversal moved the passage or changed the scroll range');
         const box = sc.getBoundingClientRect();
+        if (tweaks) {
+          const [top,, bottom] = content.getAttribute('data-aero-paint-rect').split(' ').map(parseFloat);
+          const origin = content.getBoundingClientRect().top;
+          if (!(origin + top * zoom <= box.top - box.height / 2 + 1 &&
+                origin + bottom * zoom >= box.bottom + box.height / 2 - 1))
+            throw Error('Missing overscan after a jump');
+        }
         if (!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
             ?.closest('[data-turn-key]')) throw Error('Visible turn clipped after a jump');
         if (!getComputedStyle(layer).filter.includes('aero-transcript-blur-'))
@@ -149,17 +159,25 @@ async function checkNativeScroll(page, tweaks) {
     const rail = shell.querySelector('aside');
     rail.style.cssText = 'display:flex; min-width:0';
     rail.innerHTML = '<div style="overflow:hidden"><div style="width:200px;min-width:200px"></div></div>';
-    const resize = async (width, requestedOpen = width > 0) => {
-      shell.dataset.appShellSidebarOpen = String(requestedOpen);
-      shell.dataset.appShellPageSidebar = String(width > 20);
+    const resize = async (width, requestedOpen = width > 0, checkFirst = false) => {
+      if (shell.dataset.appShellSidebarOpen !== String(requestedOpen))
+        shell.dataset.appShellSidebarOpen = String(requestedOpen);
+      if (shell.dataset.appShellPageSidebar !== String(width > 20))
+        shell.dataset.appShellPageSidebar = String(width > 20);
       rail.style.width = width + 'px';
+      // Run after the toggle's mutations but before the next animation frame.
+      await Promise.resolve();
+      const first = checkFirst && content.getBoundingClientRect().width;
       await settle();
       if (getComputedStyle(layer).display !== (tweaks ? 'grid' : 'flex'))
         throw Error('Sidebar motion switched transcript layout');
-      return content.getBoundingClientRect().width;
+      const current = content.getBoundingClientRect().width;
+      if (checkFirst && Math.abs(first - current) > 1)
+        throw Error('Transcript rewrapped after the first animated width');
+      return current;
     };
     const closed = await resize(0);
-    const opening = await resize(10);
+    const opening = await resize(10, true, true);
     const halfway = await resize(104.5);
     const open = await resize(200);
     if (tweaks ? Math.max(Math.abs(opening - open), Math.abs(halfway - open)) > 1
@@ -171,11 +189,22 @@ async function checkNativeScroll(page, tweaks) {
     const shrinking = await resize(98.5, false);
     if (tweaks ? Math.abs(closing - shrinking) > 1 : shrinking <= closing)
       throw Error('Unexpected transcript width during collapse');
-    if (await resize(10, false) <= shrinking || layer.hasAttribute('data-aero-sidebar-width'))
-      throw Error('Transcript width stayed locked after the page sidebar disappeared');
+    for (const width of [18, 10, 1, 0.5]) {
+      const remaining = await resize(width, false);
+      if (tweaks ? Math.abs(remaining - closing) > 1 : remaining <= shrinking)
+        throw Error('Incorrect wrap while closing after the page flag cleared');
+    }
     if (await resize(0) !== closed || layer.hasAttribute('data-aero-sidebar-width'))
       throw Error('Sidebar sizing survived closing');
+    await resize(200);
+    await resize(75, false, true);
+    await resize(15, false);
+    if (await resize(200) !== open || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Reversing near the end of a close left a stale wrap');
+    await resize(130, false);
     sc.setAttribute('data-thread-native-reading-passage', '');
+    if (await resize(105, false) <= open || layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('Did not return sizing to the native passage during collapse');
     if (await resize(90) <= open || layer.hasAttribute('data-aero-sidebar-width') ||
         await resize(60, false) <= open || layer.hasAttribute('data-aero-sidebar-width'))
       throw Error('Changed native passage layout');
