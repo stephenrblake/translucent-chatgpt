@@ -161,7 +161,7 @@ async function check(page, dark, highContrast) {
 
 // A floating chat can be portaled to the body, outside the tab stack and
 // even outside the frame. A sibling chat can prevent generic sibling discovery.
-async function checkOverlay(page, dark, docked, embedded = false) {
+async function checkOverlay(page, dark, docked, embedded, opaque) {
   const zoom = dark ? 1.25 : 1;
   const theme = dark ? 'dark' : 'light';
   const owner = embedded ? '' : docked ? 'data-right-panel-composer-overlay-content' : 'data-quick-chat-host';
@@ -268,11 +268,11 @@ async function checkOverlay(page, dark, docked, embedded = false) {
       result.filter===1, `${label} zoom ${zoom} ${tab} ${JSON.stringify(result)}`);
     assert.equal(await page.locator('#cached[style*="filter"],#cached [style*="filter"],.thread-scroll-container[style*="filter"]').count(),0);
   };
-  await page.evaluate(({js,dark})=>{
-    const options = ['balanced',10,50,true,true,true,true,true,dark,true,true,true];
+  await page.evaluate(({js,opaque})=>{
+    const options = ['balanced',10,50,true,true,true,true,true,opaque,true,true,true];
     new Function('aeroSettings','windowSignature','location',js)(
       options,options.join('/'),{origin:'app://-',pathname:'/index.html'});
-  },{js,dark});
+  },{js,opaque});
   await sample('open');
   assert.equal(await page.locator('#frame[data-aero-floating-frame]').count(),1);
   assert.equal(await page.locator('#notice[data-aero-stationary-glass]').count(),1);
@@ -309,7 +309,30 @@ async function checkOverlay(page, dark, docked, embedded = false) {
         </div>
       </div>`));
     await sample('expanded with menu');
+    // Move the expanded chat inside the main pane. An inline menu can use
+    // the whole pane. With app filters in place, only the chat owns the
+    // overlap. Neither path should filter its messages a second time.
+    const owners = async () => {
+      await settle();
+      return page.locator('main,#frame [data-floating-chat-surface],#frame .thread-scroll-container')
+        .evaluateAll(els=>els.map(el=>getComputedStyle(el).filter.includes('aero-transcript')));
+    };
+    await page.evaluate(()=>{
+      document.querySelector('main').append(document.querySelector('#mount'));
+      document.querySelector('#root').append(document.querySelector('#add-menu'));
+    });
+    assert.deepEqual(await owners(),[!opaque,false,false]);
+    await page.evaluate(()=>{
+      for (const el of document.querySelectorAll('#root,main'))
+        el.style.setProperty('filter','contrast(1.1)','important');
+      document.body.append(document.querySelector('#add-menu'));
+    });
+    assert.deepEqual(await owners(),[false,!opaque,false]);
+    assert.equal(await page.locator('#root,main').evaluateAll(els=>els.every(el=>
+      el.style.filter==='contrast(1.1)' && el.style.getPropertyPriority('filter')==='important')),true);
     await page.locator('#frame').evaluate(el=>{
+      for (const node of document.querySelectorAll('#root,main')) node.style.removeProperty('filter');
+      document.body.append(document.querySelector('#mount'));
       document.querySelector('#add-menu').remove();
       el.querySelector('.thread-scroll-container').remove();
       el.querySelector('header').remove();
@@ -571,8 +594,10 @@ async function checkMenus(page, dark, opaque) {
       await checkMenus(page,dark,opaque);
     for (const dark of [false,true]) for (const contrast of [false,true])
       await check(page,dark,contrast);
-    for (const dark of [false,true]) for (const docked of [false,true])
-      for (const embedded of [false,true]) await checkOverlay(page,dark,docked,embedded);
+    for (const dark of [false,true]) for (const embedded of [false,true]) {
+      await checkOverlay(page,dark,true,embedded,dark);
+      for (const opaque of [false,true]) await checkOverlay(page,dark,false,embedded,opaque);
+    }
     console.log('PASS review navigation, dropdown pixels, floating controls and notices, motion, tab switches, Diff colors, high contrast and cleanup');
   } finally {
     await browser.close();
