@@ -140,17 +140,33 @@ async function check(page, theme, zoom) {
     await settle();
     assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
     if (!opaque) {
-      // An unlinked popup falls back to the intersecting transcript layers.
+      // A detached dropdown does not need a trigger. A prefiltered frame
+      // still needs the old fallback to just the intersecting transcript.
       await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
         '<div id="unlinked" role="menu" data-radix-menu-content data-state="open" ' +
         'style="position:fixed;left:380px;top:40px;width:220px;height:50px"></div>'));
       await settle();
       const filtered = () => page.locator('.thread-scroll-container').evaluateAll(
         layers => layers.map(el => getComputedStyle(el).filter !== 'none'));
+      assert.equal(await page.locator('#unlinked[data-aero-local-blur]').count(),1);
+      assert.deepEqual(await filtered(), [false, false]);
+      await page.locator('#unlinked').evaluate(el => {
+        document.querySelector('#root').style.setProperty('filter','contrast(1.1)','important');
+        el.setAttribute('data-state','closed');
+      });
+      await settle();
+      await page.locator('#unlinked').evaluate(el=>el.setAttribute('data-state','open'));
+      await settle();
+      assert.equal(await page.locator('#unlinked[data-aero-local-blur]').count(),0);
       assert.deepEqual(await filtered(), [false, true]);
       await page.locator('#unlinked').evaluate(el => el.remove());
       await settle();
       assert.deepEqual(await filtered(), [false, false]);
+      assert.deepEqual(await page.locator('#root').evaluate(el => {
+        const result = [el.style.filter, el.style.getPropertyPriority('filter')];
+        el.style.removeProperty('filter');
+        return result;
+      }), ['contrast(1.1)','important']);
     }
   }
   await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));

@@ -121,8 +121,8 @@ async function checkNativeScroll(page, tweaks) {
         if (tweaks) {
           const [top,, bottom] = content.getAttribute('data-aero-paint-rect').split(' ').map(parseFloat);
           const origin = content.getBoundingClientRect().top;
-          if (!(origin + top * zoom <= box.top - box.height / 2 + 1 &&
-                origin + bottom * zoom >= box.bottom + box.height / 2 - 1))
+          if (!(origin + top * zoom <= box.top - box.height + 1 &&
+                origin + bottom * zoom >= box.bottom + box.height - 1))
             throw Error('Missing overscan after a jump');
         }
         if (!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
@@ -216,6 +216,39 @@ async function checkNativeScroll(page, tweaks) {
     await resize(45, false);
     if (await resize(200) !== open || layer.hasAttribute('data-aero-sidebar-width'))
       throw Error('Reopening during collapse changed the chat width');
+    // Motion reaches zero even when a minimum width leaves a visible rail.
+    rail.style.minWidth='0.5px';
+    await resize(90, false);
+    await resize(12, false);
+    if (tweaks && !layer.hasAttribute('data-aero-sidebar-width')) throw Error('Missing slide width');
+    shell.style.setProperty('--app-shell-animated-left-panel-width','0px');
+    const residual = await resize(0);
+    if (layer.hasAttribute('data-aero-sidebar-width') || Math.abs(residual - closed)>1)
+      throw Error('A residual sidebar edge kept the transcript narrowed');
+    rail.style.minWidth='0';
+    shell.style.removeProperty('--app-shell-animated-left-panel-width');
+    await resize(200);
+    // A CSS-sized rail can also finish at a nonzero width.
+    await resize(90, false);
+    await resize(12, false);
+    if (tweaks && !layer.hasAttribute('data-aero-sidebar-width')) throw Error('Missing CSS slide width');
+    rail.dispatchEvent(new TransitionEvent('transitionend', {bubbles:true,propertyName:'width'}));
+    await settle();
+    if (layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('A completed width transition kept the transcript narrowed');
+    await resize(200);
+    sc.style.height='36px';
+    await settle();
+    if (layer.hasAttribute('data-aero-fallback-mask')) throw Error('Short layout retained its mask');
+    shell.dataset.appShellSidebarOpen='false';
+    rail.style.width='70px';
+    await Promise.resolve();
+    if (layer.hasAttribute('data-aero-sidebar-width'))
+      throw Error('The sidebar toggle sized a transcript with no mask');
+    await settle();
+    sc.style.removeProperty('height');
+    await resize(200);
+    if (layer.hasAttribute('data-aero-sidebar-width')) throw Error('Stale width after restoring height');
     // In a short thread the first row fills the space above the footer spacer.
     editor.style.position = 'absolute';
     content.replaceChildren(row);
@@ -244,8 +277,8 @@ async function check(page, nested) {
     const probe = { scans: 0, headers: 0 };
     const install = new Function('aeroSettings', 'windowSignature', 'location', 'probe',
       js.replace('scrollMasks.clear();', 'probe.scans++; scrollMasks.clear();')
-        .replace('const frame = [...document.querySelectorAll(frameSelector)]',
-          'probe.headers++; const frame = [...document.querySelectorAll(frameSelector)]'));
+        .replace('const frame = visibleSurface(document, frameSelector)',
+          'probe.headers++; $&'));
     const settings = ['balanced', 60, 60, true, true, true, true, true, false, true, true];
     const apply = () => install(settings, version + '/' + settings.join('/'),
       { origin: 'app://-', pathname: '/index.html' }, probe);

@@ -60,6 +60,36 @@ function outerRules() {
   return { checked, found };
 }
 
+// Startup styles vanish after the first render. Check them while active,
+// including the handoff from the app root to a body-level sibling.
+async function checkStartup(page, animated, releaseEarly) {
+  await page.setContent(`<!doctype html><html data-codex-window-type="electron" data-codex-os="win32">
+    <body><div id="root"><div class="startup-loader"><div class="startup-loader__logo"></div></div>
+      <div data-app-shell-frame></div></div><div id="portal"></div></body></html>`);
+  await page.evaluate(({js,animated}) => {
+    const settings = ['balanced',10,50,true,true,false,false,false,false,true,animated];
+    new Function('aeroSettings','windowSignature','location',js)(
+      settings, 'startup', {origin:'app://-',pathname:'/index.html'});
+  }, {js,animated});
+  const opacity = () => page.locator('#root,#portal').evaluateAll(els => els.map(el => getComputedStyle(el).opacity));
+  assert.deepEqual(await opacity(), ['1','1']);
+  await page.evaluate(animated => {
+    const splash = document.querySelector('.startup-loader');
+    document.body.append(splash);
+    if (animated) splash.setAttribute('aria-hidden','true');
+  }, animated);
+  const release = () => page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
+  assert.deepEqual(await opacity(), animated ? ['0','0'] : ['1','1']);
+  assert.deepEqual((await page.evaluate(outerRules)).found, [], 'Startup stylesheet marks the entire body');
+  if (releaseEarly) await release();
+  await page.locator('.startup-loader').evaluate(el => el.remove());
+  assert.equal(await page.locator('[data-codex-aero-section="startup"]').count(), 0);
+  assert.deepEqual(await opacity(), ['1','1']);
+  assert.equal(await page.evaluate(() => document.body.getAnimations().length), Number(animated && !releaseEarly));
+  await release();
+  assert.equal(await page.evaluate(() => document.body.getAnimations().length), 0);
+}
+
 async function check(page, opaque) {
   await page.setContent(`<!doctype html><html data-codex-window-type="electron" data-codex-os="win32"><body>
     <div data-app-shell-frame><div data-app-shell-workspace><main data-app-shell-main-surface>
@@ -120,6 +150,18 @@ async function check(page, opaque) {
   await page.locator('#slot').evaluate((slot, html) => { slot.innerHTML = html; }, Object.values(states).join(''));
   await settle();
   assert.equal((await on()).length, Object.keys(states).length);
+  // The shell keeps pages mounted, including open controls, across navigation.
+  for (const [attr, value] of [['data-app-shell-active-page', 'false'], ['hidden', '']]) {
+    await page.locator('#slot').evaluate((slot, [k,v]) => slot.setAttribute(k,v), [attr,value]);
+    await settle();
+    assert.deepEqual(await on(), [], 'Cached page still sets window flags via ' + attr);
+    await page.locator('#slot').evaluate(slot => slot.after(slot.cloneNode(true)));
+    await page.locator('#slot').last().evaluate((slot,k) => slot.removeAttribute(k), attr);
+    await settle();
+    assert.equal((await on()).length, Object.keys(states).length, 'Cached page hid a later active control');
+    await page.locator('#slot').first().evaluate(slot => slot.remove());
+    await settle();
+  }
   await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
   assert.deepEqual(await on(), [], 'Markers remained after the mod was turned off');
 }
@@ -130,6 +172,8 @@ async function check(page, opaque) {
     const page = await browser.newPage();
     await page.route('**/*', route => route.abort());
     page.setDefaultTimeout(2500);
+    for (const animated of [false,true]) for (const releaseEarly of [false,true])
+      await checkStartup(page, animated, releaseEarly);
     for (const opaque of [false, true]) await check(page, opaque);
     console.log('PASS Page states use markers that follow the page and clear on teardown');
   } finally { await browser.close(); }

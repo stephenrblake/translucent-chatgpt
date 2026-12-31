@@ -14,7 +14,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
-const { js: current } = require('./mod-source.cjs');
+const { js: current, version: currentVersion } = require('./mod-source.cjs');
+const activePages = require('./active-pages.cjs');
 
 const backing = 'data-app-shell-surface-backing';
 const scroller = 'data-app-shell-inline-page-header';
@@ -79,6 +80,7 @@ function scan(entries, js) {
   const refs = references(js);
   const missing = new Set(refs);
   const css = [], classes = new Set(), renders = new Set();
+  const pageModules = new Set(), dotFades = new Set(), composerModules = new Map();
   let files = 0;
   for (const {name, text} of entries) {
     files++;
@@ -87,7 +89,29 @@ function scan(entries, js) {
       continue;
     }
     for (const ref of missing) if (text.includes(ref)) missing.delete(ref);
+    // Page.Header's CSS module is repeated in several entry points.
+    if (text.includes('productTopInset')) {
+      for (const [, block] of text.matchAll(/\{([^{}]{0,650}\bproductTopInset:["'][\w-]+["'][^{}]{0,650})\}/g)) {
+        const names = Object.fromEntries(Array.from(
+          block.matchAll(/\b(page|body|shell):["']([\w-]+)["']/g), m => [m[1],m[2]]));
+        if (names.page && names.body && names.shell)
+          pageModules.add([names.page,names.body,names.shell].join(' '));
+      }
+    }
     // Resolve the CSS module export, never the generated suffix.
+    if (text.includes('overlappingThreadFade'))
+      for (const [, name] of text.matchAll(/\boverlappingThreadFade\s*:\s*["']([\w-]+)["']/g))
+        dotFades.add(name);
+    if (text.includes('HomeDefaultSurface')) {
+      for (const [block] of text.matchAll(/\bComposerLayoutRoot\s*:[^{}]{1,12000}/g)) {
+        const keys = ['ComposerLayoutRoot','HomeComposer','ComposerSurface','HomeDefaultSurface',
+          'DefaultSurface','ComposerLayoutBody'];
+        const names = {};
+        for (const [, key, value] of block.matchAll(/\b(\w+)\s*:\s*["']([\w-]+)["']/g))
+          if (keys.includes(key)) names[key] = value;
+        if (keys.every(k => names[k])) composerModules.set(keys.map(k => names[k]).join(' '), names);
+      }
+    }
     if (text.includes('backing'))
       for (const [, name] of text.matchAll(/\bbacking\s*:\s*["']([\w-]+)["']/g))
         classes.add(name);
@@ -121,10 +145,21 @@ function scan(entries, js) {
   // A stylesheet can be duplicated across entry points. Only its presence
   // matters when deciding whether to revisit this performance workaround.
   const broadRules = css.some(s => /:has\(\s*>\s*\.[\w-]+\s*\)\s*>\s*:/.test(s));
+  const inlineClasses = pageModules.size === 1 ? [...pageModules][0].split(' ') : null;
+  const inlineStyle = inlineClasses && css.filter(s => s.includes('.' + inlineClasses[2] + '[data-sticky]'))
+    .sort((a,b) => a.length - b.length)[0];
+  const inline = inlineStyle ? {classes:inlineClasses, style:inlineStyle} : null;
+  const fade = dotFades.size === 1 ? [...dotFades][0] : null;
+  const fadeStyle = fade && css.find(s => s.includes('.' + fade + '{'));
+  const dot = fadeStyle ? {name:fade, style:fadeStyle} : null;
+  const layout = composerModules.size === 1 ? [...composerModules.values()][0] : null;
+  const layoutStyle = layout && css.find(s => s.includes('.' + layout.HomeDefaultSurface + '['));
+  const composer = layoutStyle ? {layout, style:layoutStyle} : null;
   const signals = {files, stylesheets:css.length, checked:refs.length, paint:unique(renders), broadRules,
+    inlineStyles:!!inline, dotStyles:!!dot, composerStyles:!!composer,
     present:refs.filter(v => !missing.has(v) && !stylesOnly.has(v)),
     cssOnly:unique(stylesOnly), absent:unique(missing)};
-  return {signals, names, sheets};
+  return {signals, names, sheets, inline, dot, composer};
 }
 
 function review(signals, previous) {
@@ -150,12 +185,18 @@ function review(signals, previous) {
     ['Glass shell', ['data-app-shell-frame', 'data-app-shell-page-surface', backing, 'data-app-shell-main-surface']],
     ['Sidebar motion', ['app-shell-left-panel', 'data-app-shell-sidebar-open', 'data-app-shell-page-sidebar',
       '--app-shell-animated-left-panel-width', '--app-shell-left-panel-width']],
-    ['Composer', ['data-codex-composer-root', 'data-composer-body', 'data-thread-scroll-footer']],
+    ['Composer', ['data-codex-composer-root', 'data-composer-body', 'data-thread-scroll-footer',
+      'data-composer-layout', 'data-composer-placement', 'data-composer-trailing-controls']],
     ['Popup blur', ['data-menu-overlay-surface', 'data-radix-popper-content-wrapper', 'data-radix-menu-content']],
+    ['Special menus', ['popover-content', 'data-menu-row-content', 'data-activity-inline-preview']],
+    ['Modal glass', ['codex-dialog', 'data-modal-scroll', 'data-backdrop', 'unified-search-dialog']],
     ['Sidebar menus', ['data-sidebar-navigation-root', 'data-sidebar-chatgpt-conversation-key']],
     ['Model picker', ['data-model-picker-view', 'data-model-picker-power-slider']],
-    ['Catalog', [scroller, 'data-sticky', 'data-expand-search']],
-    ['Dot', ['messaging-root', 'messages-scroll', 'data-orbit-profile-trigger']],
+    ['Inline pages', [scroller, 'data-sticky', 'data-expand-search', 'data-app-shell-active-page',
+      'data-mcp-app-frame', 'text-suggestion-description', 'thread-composer-gutters']],
+    ['Code Review', ['data-plugin-contextual-sidebar', '@container/app-shell-detail-panel',
+      '@container-size/pr-page', 'data-pull-request-changes', 'electron:bg-surface']],
+    ['Dot', ['messaging-root', 'messages-scroll', 'data-orbit-profile-trigger', '--app-shell-content-fade']],
     ['Diagram sizing', ['data-code-block-preview-pane', 'data-mermaid-render-status']],
   ];
   for (const [feature, refs] of groups) {
@@ -164,10 +205,14 @@ function review(signals, previous) {
   }
   if (!signals.broadRules)
     notes.push('No broad sibling rules like the print rule found. Check whether narrowRules can retire.');
+  if (!signals.inlineStyles)
+    notes.push('Inline header stylesheet changed. Check its layout and sticky paint. Only synthetic header styles were tested.');
+  if (!signals.dotStyles)
+    notes.push('Dot header styles changed. Check whether the separate gradient override can retire.');
+  if (!signals.composerStyles)
+    notes.push('Composer styles changed. Inspect the surface and body radius on Maps and new chat.');
   if (signals.absent.includes('data-app-shell-compact-page-gutter'))
     notes.push('Profile: check whether the sidebar inset workaround and its page marker can retire.');
-  if (signals.absent.includes('@container/skills-grid') && !present.has('@container/page-grid'))
-    notes.push('Catalog: check the grid enclosing the sticky header. The old container name is absent.');
   return notes;
 }
 
@@ -278,7 +323,21 @@ async function selfTest(browser) {
   assert(bad.failures.some(s => s.includes('chat expected 68%')));
   for (const app of [direct,moved])
     assert.deepEqual((await testPaint(browser,app,current,true)).failures, []);
-  return {selfTest:'Detected the move to ::before and the retired mode switch. The current mod handles both paint owners.'};
+  assert.deepEqual(await activePages(browser,current,true), []);
+  // Recreate the old lookup against a hidden backing in the same workspace.
+  const stale = current.replace("visibleSurface(workspace, '[data-app-shell-surface-backing]')",
+    "workspace.querySelector('[data-app-shell-surface-backing]')")
+    .replace('[class~="w-[anchor-size(width)]"]', '.missing-anchor')
+    .replace('[data-composer-body]:not([data-composer-layout])', '[data-composer-body]')
+    .replace('form[data-composer-placement="panel"]', '[data-map-transition="composer"]')
+    .replace('[data-composer-trailing-controls]', '.missing-controls')
+    .replace('.from-surface.via-surface', '.missing-fade')
+    .replace('set(mask, fade ?', 'set(mask, false ?');
+  const issues = await activePages(browser,stale,false);
+  for (const part of ['cached page hid','Dot still paints','Maps multiline composer expected radius',
+    'Maps single composer expected radius','trailing controls','unnamed panel','pinned composer fade','embedded header edge'])
+    assert(issues.some(s => s.includes(part)), 'missed ' + part);
+  return {selfTest:'Detected changed backing paint, retired mode switch, cached pages, Dot fade, composer and dashboard regressions.'};
 }
 
 async function main() {
@@ -287,7 +346,10 @@ async function main() {
     json:{type:'boolean'}, 'self-test':{type:'boolean'},
   }});
   const { chromium } = require('playwright');
-  const browser = await chromium.launch({channel:'msedge', headless:true});
+  // The scrollbar clips the sticky element even when its thumb is clear.
+  // Hiding scrollbars in headless mode bypasses that clip.
+  const browser = await chromium.launch({channel:'msedge', headless:true,
+    ignoreDefaultArgs:['--hide-scrollbars']});
   try {
     if (opts['self-test']) {
       const report = await selfTest(browser);
@@ -295,25 +357,30 @@ async function main() {
       return;
     }
     const folder = opts.resources || installedResources();
-    const js = opts.source ? read(opts.source).match(/R"JS\(([\s\S]+?)\)JS"/)?.[1] : current;
+    const source = opts.source ? read(opts.source) : null;
+    const js = source === null ? current : source.match(/R"JS\(([\s\S]+?)\)JS"/)?.[1];
+    const modVersion = source === null ? currentVersion : source.match(/^\/\/ @version\s+(\S+)/m)?.[1];
     if (!js) throw Error('No kApplyStyle renderer in --source');
     const app = scan(assets(path.join(folder,'webview.asar')), js);
     const version = folder.match(/OpenAI\.Codex_([\d.]+)_/)?.[1] ?? 'unversioned';
     const previous = opts.baseline ? JSON.parse(read(opts.baseline)) : null;
-    const paint = [];
-    for (const dark of [false,true]) paint.push(await testPaint(browser,app,js,dark));
-    const failures = paint.flatMap(test => test.failures);
-    const report = {version,...app.signals,paintTests:paint,failures};
+    const paint = [], pageFailures = [];
+    for (const dark of [false,true]) {
+      paint.push(await testPaint(browser,app,js,dark));
+      pageFailures.push(...await activePages(browser,js,dark,app));
+    }
+    const failures = [...paint.flatMap(test => test.failures), ...pageFailures];
+    const report = {version,modVersion,...app.signals,paintTests:paint,pageFailures,failures};
     report.review = review(report, previous);
     if (opts.json) console.log(JSON.stringify(report,null,2));
     else {
-      console.log('ChatGPT ' + version + ', ' + report.checked + ' mod references, ' +
+      console.log('ChatGPT ' + version + ', mod ' + (modVersion || 'unversioned') + ', ' + report.checked + ' mod references, ' +
         report.stylesheets + ' stylesheets. Static matches do not prove live visibility.');
       console.log(report.absent.length + ' unmatched references including older fallbacks. Use --json for the full list.');
       if (report.cssOnly.length) console.log('Stylesheet only: ' + report.cssOnly.join(', '));
       for (const note of report.review) console.log('REVIEW ' + note);
       for (const fail of failures) console.log('FAIL ' + fail);
-      if (!failures.length) console.log('PASS shell pixels, outline and cleanup in light and scaled dark layouts');
+      if (!failures.length) console.log('PASS shell, cached headers, Dot fade, composers, embedded apps, scrolling and cleanup in light and scaled dark layouts');
     }
     if (failures.length) process.exitCode = 1;
   } finally {

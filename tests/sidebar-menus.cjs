@@ -39,6 +39,86 @@ async function checkPixels(page, child) {
   await page.locator('#text').evaluate(el => el.style.cssText = '');
 }
 
+// Recreate the measured destination flyout. Compare hit testing and focus
+// with stock. The app's own hover timing is only tested on the desktop.
+async function checkDestinations(page, opaque, zoom) {
+  const results = [];
+  for (const enabled of [false, true]) {
+    await page.setContent(`<!doctype html>
+      <html data-codex-os="win32" data-codex-window-type="electron">
+      <style>
+        body { margin:0;zoom:${zoom};--color-surface:white }
+        #root { height:460px;display:flex }
+        aside { width:349px }
+        main { flex:1;background:repeating-linear-gradient(90deg,black 0 4px,white 4px 8px) }
+        #trigger { position:absolute;left:8px;top:214px;width:319px;height:30px }
+        [data-radix-popper-content-wrapper] { position:fixed;left:331px;top:214px;padding:1px }
+        [role=menu] { transform:translateY(-6px);width:172px;height:221px;border-radius:12px;background:white }
+        [role=menuitem] { display:block;width:100%;height:40px }
+      </style>
+      <div id="root" data-app-shell-frame data-app-shell-page-surface="true">
+        <aside class="app-shell-left-panel">
+          <button id="trigger" aria-haspopup="menu" aria-controls="nav">More</button>
+        </aside><main data-app-shell-main-surface></main>
+      </div>
+      <div hidden data-radix-popper-content-wrapper>
+        <div id="nav" data-radix-menu-content role="menu" aria-labelledby="trigger">
+          <button data-sidebar-destination role="menuitem">One</button>
+          <button data-sidebar-destination role="menuitem">Two</button>
+        </div>
+      </div>`);
+    await page.evaluate(({enabled,opaque,js}) => {
+      const trigger = document.querySelector('#trigger'), menu = document.querySelector('#nav');
+      function open() {
+        menu.parentElement.hidden = false;
+        menu.dataset.state = 'open';
+        trigger.setAttribute('aria-expanded','true');
+        menu.firstElementChild.focus();
+      }
+      trigger.onpointerenter = trigger.onclick = open;
+      menu.onkeydown = e => {
+        if (e.key === 'ArrowDown') menu.lastElementChild.focus();
+        if (e.key === 'Escape') {
+          menu.parentElement.hidden = true;
+          menu.dataset.state = 'closed';
+          trigger.setAttribute('aria-expanded','false');
+          trigger.focus();
+        }
+      };
+      if (enabled) new Function('aeroSettings','windowSignature','location',js)(
+        ['balanced',10,50,true,false,false,false,false,opaque,true,true],
+        'test', {origin:'app://-',pathname:'/index.html'});
+    },{enabled,opaque,js});
+    const trigger = page.locator('#trigger'), menu = page.locator('#nav');
+    await page.mouse.move(10,10);
+    await trigger.hover();
+    const bounds = await menu.boundingBox();
+    assert(bounds);
+    await page.mouse.move(bounds.x + 20, bounds.y + 20, {steps:12});
+    assert(await menu.evaluate(el => el.matches(':hover') && el.matches(':focus-within')));
+    if (enabled) {
+      await checkTint(menu, opaque ? 1 : 0.5);
+      assert.equal(await menu.evaluate(el => el.hasAttribute('data-aero-local-blur')), !opaque);
+      if (!opaque) {
+        const mask = await page.locator('#aero-local-menu-blur feImage').evaluate(el =>
+          ['x','y','width','height'].map(a => Number(el.getAttribute(a))));
+        assert(mask.every((value, i) => Math.abs(value * zoom - Object.values(bounds)[i]) < 1),
+          'Destination menu mask ' + mask);
+      }
+    }
+    await page.keyboard.press('Escape');
+    assert(await trigger.evaluate(el => el.matches(':focus')));
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    assert(await menu.evaluate(el => el.lastElementChild.matches(':focus')));
+    results.push([bounds, await menu.boundingBox()]);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => document.dispatchEvent(new Event('windhawk-untinted-aero-release')));
+    assert.equal(await page.locator('#aero-local-menu-blur,[data-aero-local-blur]').count(),0);
+  }
+  assert.deepEqual(results[1],results[0], 'More moved relative to stock');
+}
+
 async function check(page, opaque, disableTooltips) {
   await page.setContent(`<!doctype html>
     <html data-codex-os="win32" data-codex-window-type="electron">
@@ -298,7 +378,8 @@ async function check(page, opaque, disableTooltips) {
       document.body.append(menu);
     }, kind);
     await settle();
-    const glass = !opaque && kind !== 'other';
+    // The same Radix menu is frame-eligible even outside the main sidebar.
+    const glass = !opaque;
     assert.equal(await shields.count(), 0, kind);
     assert.equal(await page.locator('#aero-local-menu-blur').count(), Number(glass), kind);
     const surface = page.locator('#pop,#card');
@@ -335,7 +416,7 @@ async function check(page, opaque, disableTooltips) {
         assert.equal(await page.locator('#aero-local-menu-blur').count(), 0);
         assert(await shields.count() > 0);
       }
-    } else if (kind !== 'other') {
+    } else {
       const snap = () => page.screenshot({ clip: {
         x:260, y:130, width:kind === 'recent' ? 410 : 140, height:120,
       } });
@@ -380,6 +461,51 @@ async function check(page, opaque, disableTooltips) {
     return marked && !label.hasAttribute('data-aero-ui-font-text');
   });
   assert(released, 'Interface font retained a dismissed toolbar menu');
+  await settle();
+  // A new toolbar entry can use the ordinary Radix path, including a
+  // submenu, without the optimized application-menu paint class.
+  await page.evaluate(() => {
+    document.querySelector('main').insertAdjacentHTML('beforeend', `
+      <form id="plain-form" data-composer-placement="home">
+        <div id="near" data-composer-body style="position:fixed;left:280px;top:150px;width:200px;height:45px"></div>
+        <div id="far" data-composer-body style="position:fixed;left:520px;top:410px;width:150px;height:45px"></div>
+      </form>`);
+    document.body.insertAdjacentHTML('beforeend', `
+      <div role="menu" id="future" data-radix-menubar-content data-state="open"
+        aria-labelledby="application-menu-trigger-future"><button id="future-trigger" role="menuitem">A</button></div>`);
+  });
+  const masked = () => page.locator('#plain-form [data-composer-body]').evaluateAll(
+    els => els.map(el => el.style.filter.includes('url(')));
+  await settle();
+  assert.deepEqual(await masked(), [!opaque,false], 'New toolbar action missed the intersecting composer');
+  await page.evaluate(() => {
+    document.querySelector('#future').style.top = '360px';
+    document.body.insertAdjacentHTML('beforeend',
+      '<div role="menu" id="future-child" aria-labelledby="future-trigger" data-state="open">B</div>');
+  });
+  await settle();
+  assert.deepEqual(await masked(), [!opaque,false], 'New submenu missed the intersecting composer');
+  await page.locator('#future-child,#future').evaluateAll(els => els.forEach(el => el.remove()));
+  await settle();
+  assert.deepEqual(await masked(), [false,false], 'Toolbar mask survived dismissal');
+  // An action menu can be portaled far from the field. It still belongs
+  // to the ChatGPT form, even without a Codex root or an English title.
+  await page.locator('#far').evaluate(el => {
+    el.innerHTML = '<button id="plain-trigger" aria-controls="plain-popup">A</button>';
+    document.body.insertAdjacentHTML('beforeend', '<div id="plain-popup" role="menu" data-state="open" ' +
+      'style="top:15px;height:30px"><button role="menuitem">B</button></div>');
+  });
+  const owned = () => page.locator('#plain-popup').evaluate(el => el.hasAttribute('data-aero-composer-menu'));
+  await settle();
+  assert.equal(await owned(), !opaque, 'Menu ownership through aria-controls');
+  await page.locator('#plain-trigger').evaluate(el => {
+    el.removeAttribute('aria-controls');
+    document.querySelector('#plain-popup').setAttribute('aria-labelledby',el.id);
+  });
+  await settle();
+  assert.equal(await owned(), !opaque, 'Menu ownership through aria-labelledby');
+  await page.locator('#plain-popup').evaluate(el => el.remove());
+  await page.locator('#plain-form').evaluate(el => el.remove());
   await settle();
   if (!opaque && !disableTooltips) {
     // A portal may empty itself after mutation delivery but before frame cleanup.
@@ -498,6 +624,7 @@ async function check(page, opaque, disableTooltips) {
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         await check(page, opaque, disableTooltips);
+        await checkDestinations(page, opaque, disableTooltips ? 1 : 1.25);
         assert.deepEqual(errors, []);
         await page.close();
       }

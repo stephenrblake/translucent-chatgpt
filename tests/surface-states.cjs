@@ -32,6 +32,10 @@ async function check(page, dark, scale, opaque) {
         </div>
         <section><div>Plan</div><div><div id="plan" class="rounded-2xl ring-inset bg-surface">
           <progress max="100"></progress></div></div></section>
+        <section><div>Plan</div><aside></aside><div><div>
+          <div id="relocated" class="rounded-2xl ring-inset bg-surface"><span role="progressbar"></span></div>
+          <div id="nonmeter" class="rounded-2xl ring-inset bg-surface"></div>
+        </div></div></section>
         <section><div data-settings-search-entry="usage-limit-resets"></div>
           <div id="resets" class="bg-surface" role="tabpanel">Resets</div></section>
         <button id="theme" class="${preview}" aria-haspopup="menu" aria-controls="choices">
@@ -46,6 +50,15 @@ async function check(page, dark, scale, opaque) {
         <div data-library-item><span data-library-item-icon class="bg-surface">Icon</span></div>
         <div class="bg-surface min-h-full w-full flex-1 flex-col" id="directory"></div>
       </div></div>
+      <div data-app-shell-inline-page-header>
+        <div class="bg-surface min-h-full w-full flex-1 flex-col" id="another-directory"></div>
+        <div data-page-preview-content><div id="tile" class="bg-surface min-h-full w-full flex-1 flex-col"></div></div>
+        <button id="more" class="rounded-full bg-surface border-default" aria-label="Weitere"></button>
+        <button id="pressed" class="rounded-full bg-surface border-default" aria-label="B" aria-pressed="true"></button>
+      </div>
+      <button id="other-action" class="rounded-full bg-surface border-default" aria-label="Outside"></button>
+      <button aria-label="Scroll to bottom"><span class="rounded-full bg-surface" id="jump">↓</span></button>
+      <button aria-label="Other"><span class="rounded-full bg-surface" id="other-icon">↑</span></button>
       <div id="unrelated" class="${shell}">Other viewer</div>
       <div id="outside">${table}</div>
     </main></div>
@@ -72,6 +85,15 @@ async function check(page, dark, scale, opaque) {
   }
   await settle();
   await tint('#plan',.5);
+  await tint('#relocated',.5);
+  await tint('#nonmeter',1);
+  await tint('#another-directory',0);
+  await tint('#tile',1);
+  await tint('#more',.35);
+  await tint('#pressed',1);
+  await tint('#other-action',1);
+  await tint('#jump',.2);
+  await tint('#other-icon',1);
   await tint('#footer',0);
   await tint('#control',1);
   await tint('#card',1);

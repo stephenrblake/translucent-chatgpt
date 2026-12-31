@@ -20,6 +20,12 @@ async function check(page, zoom, dark) {
       header::after { content:''; position:absolute; inset:auto 0 0; border-bottom:1px solid black }
       [data-app-shell-header-divider] { position:absolute; inset:auto 0 0; border-top:1px solid black }
       #avatar { height:72px }
+      .decoration {
+        --app-shell-content-fade:linear-gradient(currentColor 24%, transparent);
+        color:Canvas; background-image:var(--app-shell-content-fade); position:absolute; inset:0 0 auto;
+        height:var(--app-shell-content-fade-height, 80px);
+      }
+      .messaging-root { --messaging-header-inset:80px }
       aside { width:430px }
       [data-browser-sidebar-toolbar] { display:flex; height:32px; align-items:center }
     </style>
@@ -30,7 +36,10 @@ async function check(page, zoom, dark) {
           <div data-app-shell-header-divider="workspace"></div>
           <div data-app-shell-header-divider="content"></div>
         </header>
-        <div id="split"><div id="primary"><div class="messaging-root messaging-embedded"><div class="workspace">
+        <div id="split" data-app-shell-main-pane>
+          <div id="fade" aria-hidden="true" class="decoration pointer-events-none text-surface w-[anchor-size(width)] bg-[image:var(--app-shell-content-fade)]"></div>
+          <div id="viewer" aria-hidden="true" class="decoration pointer-events-none text-surface bg-[image:var(--app-shell-content-fade)]"></div>
+          <div id="primary"><div class="messaging-root messaging-embedded"><div class="workspace">
           <main class="thread-pane">
             <div id="avatar" class="group/orbit-profile"><button data-orbit-profile-trigger>Sam</button></div>
             <div class="conversation-viewport"><div class="messages-scroll">
@@ -42,12 +51,18 @@ async function check(page, zoom, dark) {
         </div>
       </div>
     </div>`);
+  const gradient = id => page.locator(id).evaluate(el => getComputedStyle(el).backgroundImage);
+  const stock = await gradient('#fade');
+  assert.match(stock, /linear-gradient/);
   await page.evaluate(js => {
     const install = new Function('aeroSettings', 'windowSignature', 'location', js);
     window.apply = on => install(['balanced',10,50,true,true,true,true,true,false,on,true],
       'dot/' + on, {origin:'app://-', pathname:'/index.html'});
     window.apply(true);
   }, js);
+  await page.waitForSelector('html[data-aero-dot-open]', { state:'attached' });
+  assert.equal(await gradient('#fade'), 'none', 'the anchored Dot gradient paints over the glass');
+  assert.equal(await gradient('#viewer'), stock);
   for (const width of [430, 0, 180, 430]) {
     const result = await page.evaluate(async ({ width, zoom }) => {
       const side = document.querySelector('aside');
@@ -82,6 +97,9 @@ async function check(page, zoom, dark) {
   const addressBar = page.locator('[data-browser-sidebar-toolbar]');
   const before = await addressBar.boundingBox();
   await page.evaluate(() => window.apply(false));
+  assert.equal(await gradient('#fade'), 'none');
+  assert.match(await page.locator('.messages-scroll').evaluate(el =>
+    getComputedStyle(el).maskImage), /min\(80px,/, 'use the native message inset without a merged header');
   assert.deepEqual(await addressBar.boundingBox(), before);
   assert.equal(await page.locator('header').evaluate(el =>
     getComputedStyle(el, '::after').clipPath), 'none');
@@ -93,6 +111,7 @@ async function check(page, zoom, dark) {
   });
   assert.deepEqual(await addressBar.boundingBox(), before);
   assert.equal(await page.locator('[data-aero-dot-viewport-host]').count(), 0);
+  assert.equal(await gradient('#fade'), stock);
   assert.equal(await page.locator('[data-aero-conversation-header], #avatar[popover]').count(), 0);
 }
 
