@@ -119,6 +119,32 @@ async function check(page, native, tweaks, dark) {
     assert.equal(await paint('.absolute.bg-surface'),'rgba(0, 0, 0, 0)');
     assert.equal(await page.locator('.from-surface').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
   }
+  // The notice and a dropdown can share one transcript. If the app takes
+  // over its filter, keep the notice readable until shielding can resume.
+  await page.evaluate(()=>{
+    document.querySelector('#root').style.setProperty('filter','contrast(1.15)','important');
+    document.querySelector('#layer').style.setProperty('filter','contrast(1.1)','important');
+    document.body.insertAdjacentHTML('beforeend',
+      '<div id="pop" role="menu" data-radix-menu-content data-state="open" ' +
+      'style="position:fixed;left:85px;top:40px;width:140px;height:60px"></div>');
+  });
+  for (const open of [true,false]) {
+    if (!open) await page.locator('#pop').evaluate(el=>el.remove());
+    await settle();
+    assert.deepEqual(await page.locator('#layer').evaluate(el=>
+      [el.style.filter,el.style.getPropertyPriority('filter')]),['contrast(1.1)','important']);
+    assert.equal(await paint('#notice'),stock);
+    assert.equal(await notice.getAttribute('data-aero-stationary-glass'),null);
+    assert.equal(await page.locator('feImage[result="shield"]').count(),0);
+  }
+  await page.evaluate(()=>{
+    for (const el of document.querySelectorAll('#root,#layer')) el.style.removeProperty('filter');
+    document.querySelector('#notice').setAttribute('role','alert');
+  });
+  await settle();
+  assert.equal(await notice.getAttribute('data-aero-stationary-glass'),'');
+  assert.equal(await page.locator('feImage[result="shield"]').count(),1);
+  assert((await contrast(page)).inside<10);
   await notice.evaluate(el=>el.remove());
   await settle();
   assert.equal(await page.locator('feImage[result="shield"]').count(),0);

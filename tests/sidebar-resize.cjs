@@ -60,11 +60,22 @@ async function checkNativeScroll(page, tweaks) {
     `;
     layer.style.setProperty('filter', 'contrast(1.1)', 'important');
     const install = new Function('aeroSettings', 'windowSignature', 'location', js);
-    install(['balanced',60,60,true,true,true,true,true,false,true,tweaks], version,
+    const startMod = () => install(['balanced',60,60,true,true,true,true,true,false,true,tweaks], version,
       { origin: 'app://-', pathname: '/index.html' });
     const settle = async () => {
       for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
     };
+    // A real app filter must survive both startup and release. An explicit
+    // "none" lets the mod blur the layer and still tests inline restoration.
+    startMod();
+    await settle();
+    for (const release of [false, true]) {
+      if (release) document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
+      if (layer.style.filter !== 'contrast(1.1)' || layer.style.getPropertyPriority('filter') !== 'important')
+        throw Error('Replaced the app filter');
+    }
+    layer.style.setProperty('filter', 'none', 'important');
+    startMod();
     for (const zoom of [1, 1.25]) {
       document.querySelector('#root').style.zoom = zoom;
       await settle();
@@ -262,7 +273,7 @@ async function checkNativeScroll(page, tweaks) {
     await resize(200);
     await resize(70, false);
     document.dispatchEvent(new Event('windhawk-untinted-aero-release'));
-    if (layer.style.filter !== 'contrast(1.1)' || layer.style.getPropertyPriority('filter') !== 'important')
+    if (layer.style.filter !== 'none' || layer.style.getPropertyPriority('filter') !== 'important')
       throw Error('Release lost the original filter');
     if (getComputedStyle(layer).display !== 'flex' || layer.hasAttribute('data-aero-sidebar-width') ||
         content.hasAttribute('data-aero-paint-rect') || getComputedStyle(content).clipPath !== 'none' ||

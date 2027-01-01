@@ -314,7 +314,7 @@ async function checkOverlay(page, dark, docked, embedded, opaque) {
     // overlap. Neither path should filter its messages a second time.
     const owners = async () => {
       await settle();
-      return page.locator('main,#frame [data-floating-chat-surface],#frame .thread-scroll-container')
+      return page.locator('main,#frame [data-floating-chat-surface],#frame .messaging-root,#frame .thread-scroll-container')
         .evaluateAll(els=>els.map(el=>getComputedStyle(el).filter.includes('aero-transcript')));
     };
     await page.evaluate(()=>{
@@ -330,7 +330,17 @@ async function checkOverlay(page, dark, docked, embedded, opaque) {
     assert.deepEqual(await owners(),[false,!opaque,false]);
     assert.equal(await page.locator('#root,main').evaluateAll(els=>els.every(el=>
       el.style.filter==='contrast(1.1)' && el.style.getPropertyPriority('filter')==='important')),true);
+    // A complete conversation pane can also sit inside the floating layer.
+    await page.locator('#frame [data-floating-chat-surface]').evaluate(el=>{
+      const pane = document.createElement('div');
+      pane.className = 'messaging-root';
+      pane.append(...el.children);
+      el.append(pane);
+    });
+    assert.deepEqual(await owners(),[false,false,!opaque,false]);
     await page.locator('#frame').evaluate(el=>{
+      const pane = el.querySelector('.messaging-root');
+      pane.replaceWith(...pane.children);
       for (const node of document.querySelectorAll('#root,main')) node.style.removeProperty('filter');
       document.body.append(document.querySelector('#mount'));
       document.querySelector('#add-menu').remove();
