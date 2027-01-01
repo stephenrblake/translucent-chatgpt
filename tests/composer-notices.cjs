@@ -128,15 +128,31 @@ async function check(page, native, tweaks, dark) {
       '<div id="pop" role="menu" data-radix-menu-content data-state="open" ' +
       'style="position:fixed;left:85px;top:40px;width:140px;height:60px"></div>');
   });
-  for (const open of [true,false]) {
-    if (!open) await page.locator('#pop').evaluate(el=>el.remove());
+  const checkStock = async () => {
     await settle();
     assert.deepEqual(await page.locator('#layer').evaluate(el=>
       [el.style.filter,el.style.getPropertyPriority('filter')]),['contrast(1.1)','important']);
     assert.equal(await paint('#notice'),stock);
     assert.equal(await notice.getAttribute('data-aero-stationary-glass'),null);
     assert.equal(await page.locator('feImage[result="shield"]').count(),0);
-  }
+    assert((await contrast(page)).inside<10);
+  };
+  await checkStock();
+  // A scrollable block crosses only the left part of the footer. It
+  // cannot shield the rest of the warning in place of the transcript.
+  await page.locator('[data-thread-user-message-navigation-content]').evaluate(content=>{
+    content.innerHTML = '<div style="height:1200px"></div>' +
+      '<div data-scroll-container style="width:200px;height:240px;overflow:auto">' +
+      '<pre style="width:600px">example</pre></div>';
+  });
+  await checkStock();
+  const block = page.locator('#layer [data-scroll-container]');
+  const rect = await block.boundingBox(), box = await notice.boundingBox();
+  assert(rect.y < box.y && rect.y+rect.height > box.y+box.height &&
+    rect.x+rect.width > box.x && rect.x+rect.width < box.x+box.width/2);
+  assert.equal(await block.evaluate(el=>getComputedStyle(el).filter),'none');
+  await page.locator('#pop').evaluate(el=>el.remove());
+  await checkStock();
   await page.evaluate(()=>{
     for (const el of document.querySelectorAll('#root,#layer')) el.style.removeProperty('filter');
     document.querySelector('#notice').setAttribute('role','alert');
